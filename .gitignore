@@ -58,3 +58,10 @@ Thumbs.db
 # --- 6. Datasheet PDF (~14 MB tổng cộng - GitHub đẩy bình thường) ---
 # Nếu muốn repo siêu nhẹ khi chia sẻ, hãy bỏ dấu '#' ở dòng dưới:
 # docs/datasheets/*.pdf
+
+# --- 7. Sổ tay học tập & ghi chú cá nhân (giữ trên máy local, không đẩy lên Git) ---
+docs/notes/
+docs/LEARNING_NOTES.md
+# Bỏ dấu '#' bên dưới nếu cũng muốn ẩn luôn code mẫu tham khảo hoặc plan chia nhóm:
+docs/reference_m1/
+# docs/team/

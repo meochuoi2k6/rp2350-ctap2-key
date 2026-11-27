@@ -30,6 +30,7 @@ set(APP_SOURCES
     src/app/main.c
     src/bsp/bsp_rp2350.c
     src/bsp/usb_descriptors.c
+    src/bsp/usb_composite.c
 )
 
 add_executable(${PROJECT_NAME} ${APP_SOURCES})
@@ -46,6 +47,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     hardware_sync
     tinyusb_device
     tinyusb_board
+    
 )
 
 # ==============================================================================
