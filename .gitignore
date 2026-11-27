@@ -1,0 +1,60 @@
+# ==============================================================================
+# .gitignore cho dự án rp2350-ctap2-key (Pico SDK + CMake + Ninja + Python)
+# ==============================================================================
+
+# --- 1. Thư mục build & file sinh tự động của CMake / Ninja / Pico SDK ---
+build/
+build*/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+build.ninja
+rules.ninja
+.ninja_deps
+.ninja_log
+compile_commands.json
+pico-sdk/
+_deps/
+
+# --- 2. File biên dịch C/ASM & firmware đầu ra (.elf, .uf2, .map...) ---
+*.o
+*.obj
+*.d
+*.a
+*.elf
+*.uf2
+*.bin
+*.hex
+*.dis
+*.map
+*.lst
+*.su
+*.out
+
+# --- 3. File thực thi Host Unit Test ---
+tests/test_*_host
+test_*_host
+
+# --- 4. Python cache & môi trường ảo (dành cho tools/test_ctap2.py) ---
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# --- 5. Cấu hình IDE, Editor & OS cá nhân (tránh leak đường dẫn máy riêng) ---
+.vscode/
+.idea/
+.cache/
+.clangd/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# --- 6. Datasheet PDF (~14 MB tổng cộng - GitHub đẩy bình thường) ---
+# Nếu muốn repo siêu nhẹ khi chia sẻ, hãy bỏ dấu '#' ở dòng dưới:
+# docs/datasheets/*.pdf
