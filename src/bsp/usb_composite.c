@@ -17,7 +17,10 @@
 #include <stdio.h>
 
 /** @brief Kích thước hàng đợi vòng tĩnh nội bộ (16 gói x 64 bytes) */
-#define HID_QUEUE_CAPACITY (16U)
+#define HID_QUEUE_CAPACITY  (16U)
+
+/** @brief Kích thước bộ đệm tĩnh cho hàm usb_cdc_printf() (MISRA-C Dir 4.12) */
+#define CDC_PRINTF_BUF_SIZE (256U)
 
 /*--------------------------------------------------------------------
  * CẤU TRÚC & HÀNG ĐỢI VÒNG TĨNH (STATIC RING BUFFER - MISRA-C Dir 4.12)
@@ -260,35 +263,142 @@ static bool usb_hid_receive_report(uint8_t out_report_64b[USB_HID_REPORT_SIZE])
     return hid_queue_pop(&s_hid_rx_queue, out_report_64b);
 }
 
+/**
+ * @brief Bảng ánh xạ con trỏ hàm bất biến thực thi hợp đồng `usb_hid_if_t`.
+ * @note Khai báo `static const` để nằm trong vùng Flash (.rodata), giúp tầng nghiệp vụ
+ *       `ctaphid` gọi giao tiếp USB mà không cần biết tới `TinyUSB`.
+ */
 static const usb_hid_if_t s_usb_hid_if = {
     .is_tx_ready    = usb_hid_is_tx_ready,
     .send_report    = usb_hid_send_report,
     .receive_report = usb_hid_receive_report
 };
 
-app_err_t usb_composite_init(void) {
+/*--------------------------------------------------------------------
+ * API CÔNG KHAI QUẢN LÝ USB COMPOSITE
+ *--------------------------------------------------------------------*/
+
+/**
+ * @brief Khởi tạo các hàng đợi vòng tĩnh và kích hoạt ngăn xếp `TinyUSB`.
+ * @return app_err_t `APP_ERR_OK` nếu thành công, `APP_ERR_COMM` nếu phần cứng USB lỗi.
+ */
+app_err_t usb_composite_init(void)
+{
+    /* Xóa toàn bộ struct (gồm cả head, tail, count) thay vì chỉ mảng frames[] */
     (void)memset(&s_hid_rx_queue, 0, sizeof(s_hid_rx_queue));
     (void)memset(&s_hid_tx_queue, 0, sizeof(s_hid_tx_queue));
     s_usb_mounted = false;
 
-    if (!tusb_init()) 
-    { 
-        return APP_ERR_COMM; 
-    } 
+    if (!tusb_init()) {
+        return APP_ERR_COMM;
+    }
 
     return APP_ERR_OK;
 }
 
-void usb_composite_task(void) {
+/**
+ * @brief Tiến trình xử lý sự kiện USB non-blocking trong vòng lặp chính.
+ * @note Gọi `tud_task()` để xử lý hàng đợi sự kiện TinyUSB và bơm tiếp gói HID TX nếu còn tồn.
+ */
+void usb_composite_task(void)
+{
     tud_task();
     usb_pump_tx_queue();
 }
 
-const usb_hid_if_t *usb_composite_get_hid_interface(void) {
+/**
+ * @brief Trả về con trỏ hằng tới giao diện trừu tượng `usb_hid_if_t`.
+ * @return const usb_hid_if_t* Giao diện gửi/nhận khung 64-byte HID cho module `ctaphid`.
+ */
+const usb_hid_if_t *usb_composite_get_hid_interface(void)
+{
     return &s_usb_hid_if;
 }
 
-bool usb_composite_is_mounted(void) {
+/**
+ * @brief Kiểm tra trạng thái thiết bị USB đã hoàn tất Enumeration (`Mounted`) hay chưa.
+ * @return bool `true` nếu đã kết nối và cấu hình xong với Host.
+ */
+bool usb_composite_is_mounted(void)
+{
     return s_usb_mounted;
 }
 
+/*--------------------------------------------------------------------
+ * API CỔNG SERIAL ẢO (USB CDC ACM - DEBUG LOG & CLI)
+ *--------------------------------------------------------------------*/
+
+/**
+ * @brief Ghi một chuỗi ASCII thô ra cổng USB CDC Serial ảo (non-blocking).
+ * @param[in] str Chuỗi kết thúc bởi `'\0'` (`MISRA-C Rule 8.13`: con trỏ chỉ đọc `const`).
+ */
+void usb_cdc_print(const char *str)
+{
+    /* Chỉ ghi khi máy tính đã mở cổng COM (cờ DTR = 1) để tránh kẹt FIFO TX của TinyUSB */
+    if ((str == NULL) || (!tud_cdc_connected())) {
+        return;
+    }
+
+    const size_t len = strlen(str);
+    /* MISRA-C Rule 7.2: dùng hậu tố U cho hằng số không dấu khi so sánh với size_t */
+    if (len > 0U) {
+        (void)tud_cdc_write(str, (uint32_t)len);
+        (void)tud_cdc_write_flush();
+    }
+}
+
+/**
+ * @brief In chuỗi định dạng (printf-style) ra cổng USB CDC Serial bằng bộ đệm tĩnh an toàn.
+ * @param[in] fmt Chuỗi định dạng chuẩn `printf`.
+ */
+void usb_cdc_printf(const char *fmt, ...)
+{
+    if ((fmt == NULL) || (!tud_cdc_connected())) {
+        return;
+    }
+
+    char buf[CDC_PRINTF_BUF_SIZE];
+
+    /* MISRA-C:2012 Deviation: Rule 17.1 (Required) - Chỉ sử dụng <stdarg.h> tại lớp debug
+     * ở tầng BSP; đã bật `-Wformat=2` kết hợp `__attribute__((format(printf, 1, 2)))` để
+     * kiểm tra chặt kiểu tham số ngay lúc biên dịch và không dùng tại lõi nghiệp vụ CTAP2. */
+    va_list args;
+    va_start(args, fmt);
+    const int32_t written = (int32_t)vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+
+    if (written <= 0) {
+        return;
+    }
+
+    /* Chống đọc tràn ngoài biên mảng (MISRA-C Dir 4.1 / Rule 18.1): vsnprintf() trả về độ dài
+     * đáng lẽ ghi chứ không phải số byte thực tế đã ghi; bắt buộc kẹp <= sizeof(buf) - 1U. */
+    size_t send_len = (size_t)written;
+    if (send_len >= sizeof(buf)) {
+        send_len = sizeof(buf) - 1U;
+    }
+
+    (void)tud_cdc_write(buf, (uint32_t)send_len);
+    (void)tud_cdc_write_flush();
+}
+
+/**
+ * @brief Đọc 1 ký tự từ cổng USB CDC Serial ảo theo cơ chế thăm dò không chặn (non-blocking).
+ * @param[out] out_ch Con trỏ nhận ký tự đọc được (không được `NULL`).
+ * @return bool `true` nếu lấy được 1 byte hợp lệ (`0..255`), `false` nếu FIFO rỗng/chưa kết nối.
+ */
+bool usb_cdc_read_char(char *out_ch)
+{
+    if ((out_ch == NULL) || (!tud_cdc_connected()) || (tud_cdc_available() == 0U)) {
+        return false;
+    }
+
+    /* tud_cdc_read_char() trả về int32_t (-1 nếu rỗng), kiểm tra >= 0 trước khi ép (char) */
+    const int32_t ch = tud_cdc_read_char();
+    if (ch < 0) {
+        return false;
+    }
+
+    *out_ch = (char)ch;
+    return true;
+}
