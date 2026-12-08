@@ -14,15 +14,15 @@
 ---
 
 ## 2. Trạng thái Hiện tại (Current Status)
-- **Giai đoạn hiện tại:** `Hoàn thành Chặng 1.3A (USB Interface + TinyUSB Config + Descriptors), chuyển sang Chặng 1.3B (Người dùng tự code usb_composite.h/.c)`
-- **Trạng thái Build & Kiểm thử:** `STEP_1_3A_PASSED_OK` (`build/rp2350_ctap2_key.uf2`, 15 KB, 0 warnings / 0 errors với bộ cờ `MISRA-C:2012 -Werror` trên toàn bộ `APP_SOURCES` gồm `usb_descriptors.c`; đã tắt `pico_enable_stdio_usb/uart` trong `CMakeLists.txt`).
+- **Giai đoạn hiện tại:** `Hoàn thành Bước 1.3 (USB Composite: usb_transport_if.h, tusb_config.h, usb_descriptors.c, usb_composite.h/.c — chưa nối main.c để tập trung hoàn thiện các file hợp đồng & driver)`
+- **Trạng thái Build & Kiểm thử:** `STEP_1_3_PASSED_OK` (`build/rp2350_ctap2_key.uf2`, 15 KB, 0 warnings / 0 errors với bộ cờ `MISRA-C:2012 -Werror` trên toàn bộ `APP_SOURCES` gồm `usb_composite.c`).
 - **Cấu hình Cờ CMake mặc định:**
   - `PICO_BOARD = pico2` (`PICO_PLATFORM = rp2350-arm-s`)
   - `USE_HARDWARE_SE = ON` (Tự động quét I2C `0x60`; nếu chưa cắm `ATECC608B` thì tự động fallback sang `RP2350` HW SHA-256/TRNG + `mbedTLS`)
   - `USE_CUSTOM_ATECC_DRIVER = ON`
   - `USE_CUSTOM_OLED_DRIVER = ON`
 - **Bước tiếp theo cần làm ngay (`Next Step`):**
-  - Người dùng tự code **Chặng 1.3B**: viết `src/bsp/usb_composite.h` và `src/bsp/usb_composite.c` (Static Ring Buffer 16×64B, Fast In Fast Out `tud_hid_set_report_cb`, Auto-Pump TX Queue, CDC `usb_cdc_printf` an toàn chống tràn `vsnprintf` + `usb_cdc_read_char`), thêm `src/bsp/usb_composite.c` vào `CMakeLists.txt`, rồi test khởi tạo + in log/echo qua cổng USB CDC Serial trong `src/app/main.c`.
+  - Chốt 2 file hợp đồng còn lại trong `src/interface/` (`bus_i2c_if.h` cho `WP-04` Quân & `atecc608`, `crypto_if.h` cho `WP-03` Tuyên & `crypto_hal_impl`), sau đó chuyển sang viết `src/driver/bus/i2c_bus_rp2350.h/.c`, `src/bsp/crypto_hal_impl.c` và `src/driver/device/atecc608*` (ghép nối `main.c` ở giai đoạn tích hợp).
 
 ---
 
@@ -41,7 +41,7 @@
 ### Milestone 1 (Phase 1A): Khung Build `Pico 2`, Kiến trúc 5 Tầng & Giao vận `USB Composite (CTAPHID + CDC)` *(Người dùng tự code từ đầu)*
 - [x] **Bước 1.1:** Tạo `CMakeLists.txt` (kèm `pico_sdk_import.cmake`) cho `RP2350 (pico2)` với cờ `MISRA-C:2012` và `src/app/main.c` nháy LED `GPIO 25` non-blocking.
 - [x] **Bước 1.2:** Xây dựng tầng hợp đồng `src/interface/` (`app_error.h`, `board_bsp_if.h`) và `src/bsp/bsp_rp2350.c/.h` (đọc nút `BOOTSEL` từ SRAM + `GPIO 14` Pull-up theo erratum `RP2350-E9`), tích hợp vào `src/app/main.c`.
-- [ ] **Bước 1.3:** Cấu hình `src/interface/usb_transport_if.h`, `src/bsp/tusb_config.h`, `src/bsp/usb_descriptors.c`, `src/bsp/usb_composite.c/.h` (Composite: `HID FIDO2 0xF1D0` 64-byte IN/OUT + `CDC Serial` debug).
+- [x] **Bước 1.3:** Cấu hình `src/interface/usb_transport_if.h`, `src/bsp/tusb_config.h`, `src/bsp/usb_descriptors.c`, `src/bsp/usb_composite.c/.h` (Composite: `HID FIDO2 0xF1D0` 64-byte IN/OUT + `CDC Serial` debug). *(Chưa gọi từ `main.c`, ghép ở chặng tích hợp)*
 - [ ] **Bước 1.4:** Cài đặt `src/module/ui_manager/ui_manager.c/.h` (lọc dội phím 20ms, nháy LED non-blocking) và `src/module/ctaphid/ctaphid.c/.h` (ghép/phân mảnh gói 64 bytes: `INIT`, `PING`, `WINK`, `CBOR`, `CANCEL`, `KEEPALIVE` 100ms).
 - [ ] Kiểm thử toàn diện Milestone 1 bằng bộ Mock Test trên PC (`tests/test_milestone1_host.c`) và chạy CLI trên `Pico 2`. *(Bản mẫu tham khảo ban đầu đã được lưu trữ tại `docs/reference_m1/`)*
 

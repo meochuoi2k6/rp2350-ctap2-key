@@ -45,9 +45,9 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     pico_unique_id
     hardware_gpio
     hardware_sync
+    hardware_i2c
     tinyusb_device
     tinyusb_board
-    
 )
 
 # ==============================================================================

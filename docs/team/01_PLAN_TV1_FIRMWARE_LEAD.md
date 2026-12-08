@@ -15,11 +15,11 @@
 | Đường dẫn | Loại file | Trạng thái | Mô tả chức năng kỹ thuật |
 | :--- | :--- | :---: | :--- |
 | `CMakeLists.txt` | Build Config | Đang phát triển | Quản lý target `pico2`, cờ biên dịch `MISRA-C:2012 -Werror`, công tắc `USE_HARDWARE_SE` / `USE_CUSTOM_*_DRIVER` |
-| `src/interface/*.h` | Contract Headers | 3/5 hoàn thành | Chuẩn hóa 5 hợp đồng trừu tượng tách biệt tầng nghiệp vụ khỏi phần cứng `RP2350` |
+| `src/interface/*.h` | Contract Headers | 5/5 hoàn thành | Chuẩn hóa 5 hợp đồng trừu tượng tách biệt tầng nghiệp vụ khỏi phần cứng `RP2350` |
 | `src/bsp/bsp_rp2350.h/.c` | BSP | Đã hoàn thành | Đọc nút `BOOTSEL` từ SRAM (`IO_QSPI` + `SIO_GPIO_HI_IN` bit 27), cấu hình `GPIO 14` pull-up (`RP2350-E9`), LED `GPIO 25`, timer `ms/us` |
 | `src/bsp/tusb_config.h` | USB Config | Đã hoàn thành | Cấu hình tĩnh TinyUSB Device (`CFG_TUD_HID = 1U`, `CFG_TUD_CDC = 1U`, không cấp phát động) |
 | `src/bsp/usb_descriptors.c` | USB Descriptors | Đã hoàn thành | Descriptor Composite (`IAD 0xEF/0x02/0x01`), Report Descriptor 34B FIDO2 (`0xF1D0`), Serial OTP ID (`UTF-16LE`) |
-| `src/bsp/usb_composite.h/.c` | USB BSP Driver | Đang thực hiện | Hàng đợi vòng tĩnh `16 × 64B`, callback `HID`/`CDC`, cơ chế Fast-Path + Auto-Pump TX Queue, `vsnprintf` giới hạn biên |
+| `src/bsp/usb_composite.h/.c` | USB BSP Driver | Đã hoàn thành | Hàng đợi vòng tĩnh `16 × 64B`, callback `HID`/`CDC`, cơ chế Fast-Path + Auto-Pump TX Queue, `vsnprintf` giới hạn biên |
 | `src/bsp/crypto_hal_impl.c` | Crypto HAL | Kế hoạch Phase 1B/2B | Lớp điều phối mật mã: `RP2350` HW TRNG/SHA-256 + `mbedTLS` (Baseline) hoặc `ATECC608B` (Phase 2) |
 | `src/driver/bus/i2c_bus_rp2350.h/.c` | Bus Driver | Kế hoạch Phase 2A | Đóng gói `I2C0` (`GPIO 4/5`, `400 kHz`) dùng timeout cứng, tạo xung `Wake` và cơ chế phục hồi bus `9-clock SCL` |
 | `src/driver/device/atecc608_reg.h` | Register Map | Kế hoạch Phase 2B | Địa chỉ `0x60U`, Word Address (`0x00..0x03`), danh sách Opcode và hằng số thời gian thực thi từ datasheet |
@@ -139,8 +139,8 @@ typedef struct {
 | Giai đoạn | Hạng mục kỹ thuật | Trạng thái | Phụ thuộc / Đồng bộ |
 | :--- | :--- | :---: | :--- |
 | **Phase 1A** | Thiết lập `CMakeLists.txt`, BSP `BOOTSEL` SRAM (`RP2350`), `tusb_config.h`, `usb_descriptors.c` | `[x]` | Hoàn thành nền tảng `STEP_1_3A` |
-| **Phase 1A** | Hoàn thiện `usb_composite.h/.c` (Ring Buffer, HID/CDC non-blocking) & test `CDC` trên `Pico 2` | `[ ]` | Cần để tích hợp `WP-02` |
-| **Phase 1A** | Chốt và đẩy `src/interface/crypto_if.h` + `src/interface/bus_i2c_if.h` lên nhánh `main` | `[ ]` | Mở khóa song song cho `WP-03`, `WP-04` |
+| **Phase 1A** | Hoàn thiện `usb_composite.h/.c` (Ring Buffer, HID/CDC non-blocking; phần ghép `main.c` dời sang Mốc 1) | `[x]` | Cần để tích hợp `WP-02` |
+| **Phase 1A** | Chốt và đẩy `src/interface/crypto_if.h` + `src/interface/bus_i2c_if.h` lên nhánh `main` | `[x]` | Mở khóa song song cho `WP-03`, `WP-04` |
 | **Mốc 1** | Ghép `WP-01` + `WP-02` (`ctaphid`, `ui_manager`): kiểm thử `INIT`, `PING`, `WINK`, `KEEPALIVE` trên `Pico 2` | `[ ]` | Sau khi `WP-02` đạt 100% Host Test |
 | **Phase 1B** | Cài đặt `src/bsp/crypto_hal_impl.c` (nhánh Baseline: HW TRNG/SHA-256 + `mbedTLS` + Flash sector) | `[ ]` | Cần để tích hợp `WP-03` |
 | **Mốc 2** | Ghép `WP-01` + `WP-02` + `WP-03` (`cbor_codec`, `ctap2`): chạy thử Passkey trên `webauthn.io` | `[ ]` | Sau khi `WP-03` đạt 100% Host Test |
