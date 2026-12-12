@@ -180,29 +180,7 @@ extern "C" {
 /** @brief Total number of command bytes in the standard initialization sequence */
 #define SSD1306_INIT_SEQ_LEN              (25U)
 
-/**
- * @brief Standard 25-byte initialization sequence for 128x64 I2C OLED panel.
- *
- * Intended to be prefixed by SSD1306_CTRL_CMD_STREAM (0x00U) on the I2C bus.
- */
-static const uint8_t SSD1306_INIT_SEQUENCE[SSD1306_INIT_SEQ_LEN] = {
-    SSD1306_CMD_DISPLAY_OFF,                                      /* 0xAE: Display OFF */
-    SSD1306_CMD_SET_DISPLAY_CLOCK_DIV, SSD1306_CLOCK_DIV_DEFAULT, /* 0xD5, 0x80: Clock Div */
-    SSD1306_CMD_SET_MULTIPLEX,         SSD1306_MUX_64_ROWS,       /* 0xA8, 0x3F: MUX 64 */
-    SSD1306_CMD_SET_DISPLAY_OFFSET,    0x00U,                     /* 0xD3, 0x00: Offset 0 */
-    SSD1306_CMD_SET_START_LINE_0,                                 /* 0x40: Start Line 0 */
-    SSD1306_CMD_CHARGE_PUMP,           SSD1306_CHARGE_PUMP_ENABLE,/* 0x8D, 0x14: Charge Pump ON */
-    SSD1306_CMD_MEMORY_MODE,           SSD1306_ADDR_MODE_HORIZONTAL,/* 0x20, 0x00: Horizontal Mode */
-    SSD1306_CMD_SEG_REMAP_REVERSE,                                /* 0xA1: Segment Remap */
-    SSD1306_CMD_COM_SCAN_DEC,                                     /* 0xC8: COM Scan Dec */
-    SSD1306_CMD_SET_COM_PINS,          SSD1306_COM_PINS_128X64,   /* 0xDA, 0x12: COM Pins */
-    SSD1306_CMD_SET_CONTRAST,          SSD1306_CONTRAST_DEFAULT,  /* 0x81, 0xCF: Contrast */
-    SSD1306_CMD_SET_PRECHARGE,         SSD1306_PRECHARGE_DEFAULT, /* 0xD9, 0xF1: Pre-charge */
-    SSD1306_CMD_SET_VCOM_DETECT,       SSD1306_VCOM_LEVEL_DEFAULT,/* 0xDB, 0x40: VCOMH */
-    SSD1306_CMD_DISPLAY_ALL_ON_RESUME,                            /* 0xA4: Resume RAM */
-    SSD1306_CMD_NORMAL_DISPLAY,                                   /* 0xA6: Normal Display */
-    SSD1306_CMD_DISPLAY_ON                                        /* 0xAF: Display ON */
-};
+
 
 #ifdef __cplusplus
 }

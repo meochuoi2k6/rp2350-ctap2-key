@@ -11,7 +11,6 @@
  */
 
 #include "ssd1306.h"
-
 /* ============================================================================
  * 1. Internal Constants & 5x7 ASCII Font Table (475 Bytes: ASCII 0x20..0x7E)
  * ========================================================================= */
@@ -37,7 +36,7 @@ static const uint8_t FONT5X7_TABLE[FONT5X7_NUM_CHARS][FONT5X7_WIDTH] = {
     { 0x24U, 0x2AU, 0x7FU, 0x2AU, 0x12U }, /* 0x24 '$' */
     { 0x23U, 0x13U, 0x08U, 0x64U, 0x62U }, /* 0x25 '%' */
     { 0x36U, 0x49U, 0x55U, 0x22U, 0x50U }, /* 0x26 '&' */
-    { 0x00U, 0x05U, 0x03U, 0x00U, 0x00U }, /* 0x27 ''' */
+    { 0x00U, 0x05U, 0x03U, 0x00U, 0x00U }, /* 0x27 apostrophe */
     { 0x00U, 0x1CU, 0x22U, 0x41U, 0x00U }, /* 0x28 '(' */
     { 0x00U, 0x41U, 0x22U, 0x1CU, 0x00U }, /* 0x29 ')' */
     { 0x14U, 0x08U, 0x3EU, 0x08U, 0x14U }, /* 0x2A '*' */
@@ -126,7 +125,29 @@ static const uint8_t FONT5X7_TABLE[FONT5X7_NUM_CHARS][FONT5X7_WIDTH] = {
     { 0x00U, 0x41U, 0x36U, 0x08U, 0x00U }, /* 0x7D '}' */
     { 0x08U, 0x04U, 0x08U, 0x10U, 0x08U }  /* 0x7E '~' */
 };
-
+/**
+ * @brief Standard 25-byte initialization sequence for 128x64 I2C OLED panel.
+ *
+ * Intended to be prefixed by SSD1306_CTRL_CMD_STREAM (0x00U) on the I2C bus.
+ */
+static const uint8_t SSD1306_INIT_SEQUENCE[SSD1306_INIT_SEQ_LEN] = {
+    SSD1306_CMD_DISPLAY_OFF,                                      /* 0xAE: Display OFF */
+    SSD1306_CMD_SET_DISPLAY_CLOCK_DIV, SSD1306_CLOCK_DIV_DEFAULT, /* 0xD5, 0x80: Clock Div */
+    SSD1306_CMD_SET_MULTIPLEX,         SSD1306_MUX_64_ROWS,       /* 0xA8, 0x3F: MUX 64 */
+    SSD1306_CMD_SET_DISPLAY_OFFSET,    0x00U,                     /* 0xD3, 0x00: Offset 0 */
+    SSD1306_CMD_SET_START_LINE_0,                                 /* 0x40: Start Line 0 */
+    SSD1306_CMD_CHARGE_PUMP,           SSD1306_CHARGE_PUMP_ENABLE,/* 0x8D, 0x14: Charge Pump ON */
+    SSD1306_CMD_MEMORY_MODE,           SSD1306_ADDR_MODE_HORIZONTAL,/* 0x20, 0x00: Horizontal Mode */
+    SSD1306_CMD_SEG_REMAP_REVERSE,                                /* 0xA1: Segment Remap */
+    SSD1306_CMD_COM_SCAN_DEC,                                     /* 0xC8: COM Scan Dec */
+    SSD1306_CMD_SET_COM_PINS,          SSD1306_COM_PINS_128X64,   /* 0xDA, 0x12: COM Pins */
+    SSD1306_CMD_SET_CONTRAST,          SSD1306_CONTRAST_DEFAULT,  /* 0x81, 0xCF: Contrast */
+    SSD1306_CMD_SET_PRECHARGE,         SSD1306_PRECHARGE_DEFAULT, /* 0xD9, 0xF1: Pre-charge */
+    SSD1306_CMD_SET_VCOM_DETECT,       SSD1306_VCOM_LEVEL_DEFAULT,/* 0xDB, 0x40: VCOMH */
+    SSD1306_CMD_DISPLAY_ALL_ON_RESUME,                            /* 0xA4: Resume RAM */
+    SSD1306_CMD_NORMAL_DISPLAY,                                   /* 0xA6: Normal Display */
+    SSD1306_CMD_DISPLAY_ON                                        /* 0xAF: Display ON */
+};
 /* ============================================================================
  * 2. Internal Static Helpers
  * ========================================================================= */
@@ -141,7 +162,7 @@ static app_err_t ssd1306_write_cmd_list(const ssd1306_t *dev,
     uint8_t tx_buf[SSD1306_INIT_SEQ_LEN + 1U];
     size_t  idx;
 
-    if ((dev == NULL) || (dev->bus == NULL) || (dev->bus->write == NULL) || (cmds == NULL)) {
+    if ((dev == NULL) || (dev->bus == NULL) || (dev->bus->write_timeout == NULL) || (cmds == NULL)) {
         return APP_ERR_INVALID_PARAM;
     }
 
@@ -154,7 +175,11 @@ static app_err_t ssd1306_write_cmd_list(const ssd1306_t *dev,
         tx_buf[idx + 1U] = cmds[idx];
     }
 
-    return dev->bus->write(dev->bus->ctx, dev->i2c_addr, tx_buf, len + 1U);
+    return dev->bus->write_timeout(dev->i2c_addr,
+                               tx_buf,
+                               len + 1U,
+                               false,
+                               BUS_I2C_DEFAULT_TIMEOUT_US);
 }
 
 /**
@@ -217,7 +242,7 @@ app_err_t ssd1306_init(ssd1306_t *dev, const bus_i2c_if_t *bus, uint8_t i2c_addr
 {
     app_err_t err;
 
-    if ((dev == NULL) || (bus == NULL) || (bus->write == NULL)) {
+    if ((dev == NULL) || (bus == NULL) || (bus->write_timeout == NULL)) {
         return APP_ERR_INVALID_PARAM;
     }
 
@@ -228,7 +253,7 @@ app_err_t ssd1306_init(ssd1306_t *dev, const bus_i2c_if_t *bus, uint8_t i2c_addr
     ssd1306_clear(dev);
 
     err = ssd1306_write_cmd_list(dev, SSD1306_INIT_SEQUENCE, SSD1306_INIT_SEQ_LEN);
-    if (err != APP_OK) {
+    if (err != APP_ERR_OK) {
         return err;
     }
 
@@ -342,16 +367,16 @@ app_err_t ssd1306_flush(const ssd1306_t *dev)
     uint16_t  offset;
     app_err_t err;
 
-    if ((dev == NULL) || (dev->bus == NULL) || (dev->bus->write == NULL)) {
+    if ((dev == NULL) || (dev->bus == NULL) || (dev->bus->write_timeout == NULL)) {
         return APP_ERR_INVALID_PARAM;
     }
 
     if (!dev->initialized) {
-        return APP_ERR_INVALID_PARAM;
+        return APP_ERR_NOT_READY;
     }
 
     err = ssd1306_write_cmd_list(dev, addr_window_cmds, 6U);
-    if (err != APP_OK) {
+    if (err != APP_ERR_OK) {
         return err;
     }
 
@@ -364,16 +389,17 @@ app_err_t ssd1306_flush(const ssd1306_t *dev)
             tx_chunk[byte_i + 1U] = dev->framebuffer[offset + (uint16_t)byte_i];
         }
 
-        err = dev->bus->write(dev->bus->ctx,
-                              dev->i2c_addr,
-                              tx_chunk,
-                              (size_t)(SSD1306_FLUSH_CHUNK_SIZE + 1U));
-        if (err != APP_OK) {
+        err = dev->bus->write_timeout(dev->i2c_addr,
+                            tx_chunk,
+                            (size_t)(SSD1306_FLUSH_CHUNK_SIZE + 1U),
+                            false,
+                            BUS_I2C_DEFAULT_TIMEOUT_US);
+        if (err != APP_ERR_OK) {
             return err;
         }
     }
 
-    return APP_OK;
+    return APP_ERR_OK;
 }
 
 /* ============================================================================
@@ -461,8 +487,7 @@ app_err_t ssd1306_show_status_result(ssd1306_t *dev, ssd1306_result_t result)
             break;
 
         default:
-            ssd1306_draw_string(dev, 0U, 26U, "Status: UNKNOWN");
-            break;
+            return APP_ERR_INVALID_PARAM;
     }
 
     return ssd1306_flush(dev);

@@ -53,7 +53,7 @@ typedef struct {
  * @param[out] dev      Pointer to SSD1306 device context.
  * @param[in]  bus      Pointer to abstract I2C bus interface.
  * @param[in]  i2c_addr 7-bit I2C slave address (typically SSD1306_I2C_ADDR = 0x3CU).
- * @return APP_OK on success, or an error code from app_error.h.
+ * @return APP_ERR_OK on success, or an error code from app_error.h.
  */
 app_err_t ssd1306_init(ssd1306_t *dev, const bus_i2c_if_t *bus, uint8_t i2c_addr);
 
