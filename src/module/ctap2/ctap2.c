@@ -92,6 +92,26 @@
 /** @brief Số cặp key-value trong Map phản hồi của MakeCredential */
 #define CTAP2_MC_RESP_MAP_COUNT         (3U)
 
+/** @brief Khóa tham số 1 của GetAssertion: chuỗi tên miền rpId */
+#define CTAP2_GA_REQ_RP_ID              (1ULL)
+/** @brief Khóa tham số 2 của GetAssertion: clientDataHash (32 bytes) */
+#define CTAP2_GA_REQ_CLIENT_DATA_HASH   (2ULL)
+/** @brief Khóa tham số 3 của GetAssertion: danh sách khóa cho phép (allowList) */
+#define CTAP2_GA_REQ_ALLOW_LIST         (3ULL)
+/** @brief Khóa tham số 5 của GetAssertion: bảng tùy chọn (options: up, uv) */
+#define CTAP2_GA_REQ_OPTIONS            (5ULL)
+
+/** @brief Khóa phản hồi 1 của GetAssertion: mô tả khóa đã khớp (credential) */
+#define CTAP2_GA_RESP_CREDENTIAL        (1ULL)
+/** @brief Khóa phản hồi 2 của GetAssertion: dữ liệu xác thực 37B (authData) */
+#define CTAP2_GA_RESP_AUTH_DATA         (2ULL)
+/** @brief Khóa phản hồi 3 của GetAssertion: chữ ký số ASN.1 DER (signature) */
+#define CTAP2_GA_RESP_SIGNATURE         (3ULL)
+/** @brief Khóa phản hồi 4 của GetAssertion: thông tin tài khoản Resident Key (user) */
+#define CTAP2_GA_RESP_USER              (4ULL)
+/** @brief Khóa phản hồi 5 của GetAssertion: tổng số tài khoản khớp (numberOfCredentials) */
+#define CTAP2_GA_RESP_NUM_CREDS         (5ULL)
+
 /*--------------------------------------------------------------------
  * CẤU TRÚC TẠM LƯU MÔ TẢ KHÓA ZERO-COPY (CREDENTIAL DESCRIPTOR)
  *--------------------------------------------------------------------*/
@@ -868,6 +888,377 @@ static uint8_t ctap2_cmd_make_credential(ctap2_ctx_t   *ctx,
 }
 
 /*--------------------------------------------------------------------
+ * HÀM XỬ LÝ GETASSERTION (0x02), GETNEXTASSERTION (0x08) & RESET (0x07)
+ *--------------------------------------------------------------------*/
+
+/**
+ * @brief Ký xác thực trên một bản ghi khóa và đóng gói CBOR Map phản hồi cho GetAssertion / GetNextAssertion.
+ * @param[in]  ctx                Ngữ cảnh CTAP2 (chứa hợp đồng `crypto` và `assertion_client_data_hash`).
+ * @param[in]  rec                Bản ghi khóa dùng để ký phản hồi này.
+ * @param[in]  up_flag            Cờ User Present (`true` -> flags = 0x01, `false` -> flags = 0x00).
+ * @param[in]  include_cred_count `true` nếu cần đính kèm khóa 5 (`numberOfCredentials`).
+ * @param[in]  total_creds        Tổng số khóa khớp tìm được trong phiên GetAssertion.
+ * @param[out] resp               Bộ đệm xuất gói phản hồi CTAP2.
+ * @param[out] out_resp_len       Chiều dài phản hồi thực tế đã ghi vào `resp`.
+ * @return uint8_t `CTAP2_OK` nếu ký và đóng gói thành công.
+ */
+static uint8_t ctap2_build_assertion_response(const ctap2_ctx_t                *ctx,
+                                              const crypto_credential_record_t *rec,
+                                              bool                              up_flag,
+                                              bool                              include_cred_count,
+                                              uint8_t                           total_creds,
+                                              uint8_t                          *resp,
+                                              uint16_t                         *out_resp_len)
+{
+    /* sign_count: bộ đếm chữ ký 32-bit mới tăng từ phần cứng / bộ nhớ */
+    uint32_t sign_count = 0U;
+    if (ctx->crypto->next_sign_count(&sign_count) != APP_ERR_OK) {
+        return CTAP2_ERR_OTHER;
+    }
+
+    /* auth_data, auth_data_len: 37 bytes dữ liệu xác thực (không bật cờ AT trong GetAssertion) */
+    uint8_t auth_data[CTAP2_AUTHDATA_BASE_SIZE];
+    size_t auth_data_len = 0U;
+    uint8_t auth_flags = up_flag ? CTAP2_AUTH_FLAG_UP : 0x00U;
+    if (ctap2_build_auth_data(ctx,
+                              rec->rp_id_hash,
+                              auth_flags,
+                              sign_count,
+                              NULL,
+                              auth_data,
+                              sizeof(auth_data),
+                              &auth_data_len) != APP_ERR_OK) {
+        return CTAP2_ERR_OTHER;
+    }
+
+    /* sign_payload: mảng tĩnh 69 bytes ghép nối `authData (37B) || clientDataHash (32B)` để đưa vào hàm băm */
+    uint8_t sign_payload[CTAP2_AUTHDATA_BASE_SIZE + CRYPTO_SHA256_DIGEST_SIZE];
+    (void)memcpy(&sign_payload[0], auth_data, CTAP2_AUTHDATA_BASE_SIZE);
+    (void)memcpy(&sign_payload[CTAP2_AUTHDATA_BASE_SIZE],
+                 ctx->assertion_client_data_hash,
+                 CRYPTO_SHA256_DIGEST_SIZE);
+
+    /* msg_digest: bản băm SHA-256 (32B) của dữ liệu cần ký số ECDSA P-256 */
+    uint8_t msg_digest[CRYPTO_SHA256_DIGEST_SIZE];
+    if (ctx->crypto->sha256(sign_payload, sizeof(sign_payload), msg_digest) != APP_ERR_OK) {
+        return CTAP2_ERR_OTHER;
+    }
+
+    /* raw_sig: chữ ký thô 64 bytes (R || S); der_sig: chữ ký sau khi bọc chuẩn ASN.1 DER */
+    uint8_t raw_sig[CRYPTO_P256_RAW_SIG_SIZE];
+    uint8_t der_sig[CTAP2_DER_SIG_MAX_SIZE];
+    size_t der_sig_len = 0U;
+    if (ctx->crypto->sign_with_credential(rec, msg_digest, raw_sig) != APP_ERR_OK) {
+        return CTAP2_ERR_OTHER;
+    }
+    if (ctap2_encode_der_sig(raw_sig, der_sig, sizeof(der_sig), &der_sig_len) != APP_ERR_OK) {
+        return CTAP2_ERR_OTHER;
+    }
+
+    /* include_user: đính kèm trường user (Key 4) khi khóa là Resident Key có lưu user_id */
+    bool include_user = (rec->is_resident && (rec->user_id_len > 0U));
+    /* resp_pairs: tổng số cặp key-value trong Map phản hồi (cơ bản 3 cặp + user + numberOfCredentials) */
+    size_t resp_pairs = 3U + (include_user ? 1U : 0U) + (include_cred_count ? 1U : 0U);
+
+    cbor_encoder_t enc;
+    if ((cbor_encoder_init(&enc, &resp[1], (size_t)CTAP2_MAX_MSG_SIZE - 1U) != APP_ERR_OK) ||
+        (cbor_encode_map_header(&enc, resp_pairs) != APP_ERR_OK)) {
+        return CTAP2_ERR_OTHER;
+    }
+
+    /* Key 1 (credential): Map {"id": cred_id, "type": "public-key"} ("id" 2 ký tự đứng trước "type" 4 ký tự) */
+    if ((cbor_encode_uint(&enc, CTAP2_GA_RESP_CREDENTIAL) != APP_ERR_OK) ||
+        (cbor_encode_map_header(&enc, 2U) != APP_ERR_OK) ||
+        (cbor_encode_tstr(&enc, "id") != APP_ERR_OK) ||
+        (cbor_encode_bstr(&enc, rec->cred_id, (size_t)rec->cred_id_len) != APP_ERR_OK) ||
+        (cbor_encode_tstr(&enc, "type") != APP_ERR_OK) ||
+        (cbor_encode_tstr(&enc, "public-key") != APP_ERR_OK)) {
+        return CTAP2_ERR_OTHER;
+    }
+
+    /* Key 2 (authData): 37 bytes dữ liệu xác thực */
+    if ((cbor_encode_uint(&enc, CTAP2_GA_RESP_AUTH_DATA) != APP_ERR_OK) ||
+        (cbor_encode_bstr(&enc, auth_data, auth_data_len) != APP_ERR_OK)) {
+        return CTAP2_ERR_OTHER;
+    }
+
+    /* Key 3 (signature): chữ ký số đã bọc ASN.1 DER */
+    if ((cbor_encode_uint(&enc, CTAP2_GA_RESP_SIGNATURE) != APP_ERR_OK) ||
+        (cbor_encode_bstr(&enc, der_sig, der_sig_len) != APP_ERR_OK)) {
+        return CTAP2_ERR_OTHER;
+    }
+
+    /* Key 4 (user - tùy chọn cho Resident Key): {"id": user_id, ["name": user_name]} */
+    if (include_user) {
+        bool has_uname = (rec->user_name[0] != '\0');
+        size_t user_fields = has_uname ? 2U : 1U;
+        if ((cbor_encode_uint(&enc, CTAP2_GA_RESP_USER) != APP_ERR_OK) ||
+            (cbor_encode_map_header(&enc, user_fields) != APP_ERR_OK) ||
+            (cbor_encode_tstr(&enc, "id") != APP_ERR_OK) ||
+            (cbor_encode_bstr(&enc, rec->user_id, (size_t)rec->user_id_len) != APP_ERR_OK)) {
+            return CTAP2_ERR_OTHER;
+        }
+        if (has_uname) {
+            if ((cbor_encode_tstr(&enc, "name") != APP_ERR_OK) ||
+                (cbor_encode_tstr(&enc, rec->user_name) != APP_ERR_OK)) {
+                return CTAP2_ERR_OTHER;
+            }
+        }
+    }
+
+    /* Key 5 (numberOfCredentials - chỉ trả khi có >= 2 tài khoản khớp ở lệnh GetAssertion đầu tiên) */
+    if (include_cred_count) {
+        if ((cbor_encode_uint(&enc, CTAP2_GA_RESP_NUM_CREDS) != APP_ERR_OK) ||
+            (cbor_encode_uint(&enc, (uint64_t)total_creds) != APP_ERR_OK)) {
+            return CTAP2_ERR_OTHER;
+        }
+    }
+
+    resp[0]       = CTAP2_OK;
+    *out_resp_len = (uint16_t)(1U + cbor_encoder_len(&enc));
+    return CTAP2_OK;
+}
+
+/**
+ * @brief Xử lý lệnh `authenticatorGetAssertion (0x02)` xác thực đăng nhập Passkey.
+ */
+static uint8_t ctap2_cmd_get_assertion(ctap2_ctx_t   *ctx,
+                                       const uint8_t *cbor_buf,
+                                       size_t         cbor_len,
+                                       uint8_t       *resp,
+                                       uint16_t      *out_resp_len,
+                                       bool          *out_need_up)
+{
+    if (cbor_len == 0U) {
+        return CTAP2_ERR_MISSING_PARAMETER;
+    }
+
+    cbor_decoder_t dec;
+    size_t map_pairs = 0U;
+    if ((cbor_decoder_init(&dec, cbor_buf, cbor_len) != APP_ERR_OK) ||
+        (cbor_decode_map_header(&dec, &map_pairs) != APP_ERR_OK)) {
+        return CTAP2_ERR_INVALID_CBOR;
+    }
+
+    /* Các biến thu thập tham số giải mã từ gói GetAssertion */
+    const char *rp_id_str = NULL;
+    size_t rp_id_len = 0U;
+    const uint8_t *client_data_hash = NULL;
+    size_t client_hash_len = 0U;
+
+    bool has_rp_id = false;
+    bool has_client_hash = false;
+    bool has_allow_list = false;
+    /* option_up: mặc định bằng true theo đặc tả FIDO2; bằng false khi trình duyệt Silent Probing */
+    bool option_up = true;
+
+    /* allow_list, allow_cnt: danh sách các Credential ID trình duyệt chỉ định tìm kiếm */
+    ctap2_cred_desc_t allow_list[CTAP2_MAX_CRED_COUNT_IN_LIST];
+    size_t allow_cnt = 0U;
+
+    for (size_t i = 0U; i < map_pairs; ++i) {
+        uint64_t key = 0ULL;
+        if (cbor_decode_uint(&dec, &key) != APP_ERR_OK) {
+            return CTAP2_ERR_INVALID_CBOR;
+        }
+
+        switch (key) {
+            case CTAP2_GA_REQ_RP_ID:
+                if (cbor_decode_tstr(&dec, &rp_id_str, &rp_id_len) != APP_ERR_OK) {
+                    return CTAP2_ERR_INVALID_CBOR;
+                }
+                if ((rp_id_len == 0U) || (rp_id_len > CRYPTO_RP_ID_MAX_LEN)) {
+                    return CTAP2_ERR_INVALID_CBOR;
+                }
+                has_rp_id = true;
+                break;
+
+            case CTAP2_GA_REQ_CLIENT_DATA_HASH:
+                if (cbor_decode_bstr(&dec, &client_data_hash, &client_hash_len) != APP_ERR_OK) {
+                    return CTAP2_ERR_INVALID_CBOR;
+                }
+                if (client_hash_len != CRYPTO_SHA256_DIGEST_SIZE) {
+                    return CTAP2_ERR_INVALID_CBOR;
+                }
+                has_client_hash = true;
+                break;
+
+            case CTAP2_GA_REQ_ALLOW_LIST: {
+                uint8_t st = ctap2_parse_cred_list(&dec, allow_list, &allow_cnt);
+                if (st != CTAP2_OK) {
+                    return st;
+                }
+                has_allow_list = true;
+                break;
+            }
+
+            case CTAP2_GA_REQ_OPTIONS: {
+                size_t opt_pairs = 0U;
+                if (cbor_decode_map_header(&dec, &opt_pairs) != APP_ERR_OK) {
+                    return CTAP2_ERR_INVALID_CBOR;
+                }
+                for (size_t j = 0U; j < opt_pairs; ++j) {
+                    const char *opt_key = NULL;
+                    size_t opt_len = 0U;
+                    bool opt_val = false;
+                    if ((cbor_decode_tstr(&dec, &opt_key, &opt_len) != APP_ERR_OK) ||
+                        (cbor_decode_bool(&dec, &opt_val) != APP_ERR_OK)) {
+                        return CTAP2_ERR_INVALID_CBOR;
+                    }
+                    if (ctap2_tstr_equals(opt_key, opt_len, "up")) {
+                        option_up = opt_val;
+                    } else if (ctap2_tstr_equals(opt_key, opt_len, "uv")) {
+                        if (opt_val) {
+                            return CTAP2_ERR_UNSUPPORTED_OPTION;
+                        }
+                    } else if (ctap2_tstr_equals(opt_key, opt_len, "rk")) {
+                        return CTAP2_ERR_INVALID_OPTION;
+                    } else {
+                        if (opt_val) {
+                            return CTAP2_ERR_UNSUPPORTED_OPTION;
+                        }
+                    }
+                }
+                break;
+            }
+
+            default:
+                if (cbor_skip_value(&dec) != APP_ERR_OK) {
+                    return CTAP2_ERR_INVALID_CBOR;
+                }
+                break;
+        }
+    }
+
+    if ((!has_rp_id) || (!has_client_hash)) {
+        return CTAP2_ERR_MISSING_PARAMETER;
+    }
+
+    /* rp_id_hash: giá trị băm SHA-256(rpId) để tìm kiếm khóa tương ứng với tên miền */
+    uint8_t rp_id_hash[CRYPTO_SHA256_DIGEST_SIZE];
+    if (ctx->crypto->sha256((const uint8_t *)rp_id_str, rp_id_len, rp_id_hash) != APP_ERR_OK) {
+        return CTAP2_ERR_OTHER;
+    }
+
+    /* matched_cnt: số lượng bản ghi khóa khớp đã nạp vào bộ đệm ctx->assertion_cache */
+    uint8_t matched_cnt = 0U;
+
+    if (has_allow_list) {
+        for (size_t i = 0U; i < allow_cnt; ++i) {
+            if (matched_cnt >= CTAP2_MAX_ASSERTION_CACHE) {
+                break;
+            }
+            if (ctx->crypto->find_credential(rp_id_hash,
+                                             allow_list[i].id_ptr,
+                                             allow_list[i].id_len,
+                                             0U,
+                                             NULL,
+                                             &ctx->assertion_cache[matched_cnt]) == APP_ERR_OK) {
+                matched_cnt += 1U;
+            }
+        }
+    } else {
+        /* Không có allowList: quét toàn bộ Resident Keys lưu trên thiết bị cho rp_id_hash */
+        uint16_t cursor = 0U;
+        while (matched_cnt < CTAP2_MAX_ASSERTION_CACHE) {
+            uint16_t next_cursor = 0U;
+            app_err_t ferr = ctx->crypto->find_credential(rp_id_hash,
+                                                          NULL,
+                                                          0U,
+                                                          cursor,
+                                                          &next_cursor,
+                                                          &ctx->assertion_cache[matched_cnt]);
+            if (ferr != APP_ERR_OK) {
+                break;
+            }
+            matched_cnt += 1U;
+            if (next_cursor <= cursor) {
+                break;
+            }
+            cursor = next_cursor;
+        }
+    }
+
+    /* Không tìm thấy khóa nào: trả ngay mã 0x2E với out_need_up = false (không bắt chờ bấm nút) */
+    if (matched_cnt == 0U) {
+        *out_need_up = false;
+        return CTAP2_ERR_NO_CREDENTIALS;
+    }
+
+    /* Lưu ngữ cảnh phiên đăng nhập để phục vụ lệnh GetNextAssertion nếu matched_cnt > 1 */
+    (void)memcpy(ctx->assertion_client_data_hash, client_data_hash, CRYPTO_SHA256_DIGEST_SIZE);
+    ctx->assertion_total    = matched_cnt;
+    ctx->assertion_next_idx = 1U;
+    ctx->assertion_up_flag  = option_up;
+
+    /* Nếu trình duyệt gửi Silent Probing (options.up == false) thì trả kết quả ngay không cần bấm nút */
+    *out_need_up = option_up;
+
+    return ctap2_build_assertion_response(ctx,
+                                          &ctx->assertion_cache[0],
+                                          option_up,
+                                          (matched_cnt > 1U),
+                                          matched_cnt,
+                                          resp,
+                                          out_resp_len);
+}
+
+/**
+ * @brief Xử lý lệnh `authenticatorGetNextAssertion (0x08)` trả về tài khoản khớp kế tiếp từ cache.
+ */
+static uint8_t ctap2_cmd_get_next_assertion(ctap2_ctx_t *ctx,
+                                            uint16_t     req_len,
+                                            uint8_t     *resp,
+                                            uint16_t    *out_resp_len)
+{
+    if (req_len != 1U) {
+        return CTAP2_ERR_INVALID_CBOR;
+    }
+
+    /* Nếu không có phiên đa tài khoản đang mở hoặc đã duyệt hết danh sách cache thì trả 0x2E */
+    if ((ctx->assertion_total <= 1U) || (ctx->assertion_next_idx >= ctx->assertion_total)) {
+        ctx->assertion_total    = 0U;
+        ctx->assertion_next_idx = 0U;
+        return CTAP2_ERR_NO_CREDENTIALS;
+    }
+
+    /* idx: chỉ số của bản ghi khóa tiếp theo sẽ được ký và trả về */
+    uint8_t idx = ctx->assertion_next_idx;
+    ctx->assertion_next_idx = (uint8_t)(idx + 1U);
+
+    return ctap2_build_assertion_response(ctx,
+                                          &ctx->assertion_cache[idx],
+                                          ctx->assertion_up_flag,
+                                          false,
+                                          0U,
+                                          resp,
+                                          out_resp_len);
+}
+
+/**
+ * @brief Xử lý lệnh `authenticatorReset (0x07)` xóa toàn bộ khóa người dùng sau khi xác nhận UP.
+ */
+static uint8_t ctap2_cmd_reset(ctap2_ctx_t *ctx,
+                               uint16_t     req_len,
+                               uint8_t     *resp,
+                               uint16_t    *out_resp_len,
+                               bool        *out_need_up)
+{
+    if (req_len != 1U) {
+        return CTAP2_ERR_INVALID_CBOR;
+    }
+
+    if (ctx->crypto->reset_all_credentials() != APP_ERR_OK) {
+        return CTAP2_ERR_OTHER;
+    }
+
+    *out_need_up  = true;
+    resp[0]       = CTAP2_OK;
+    *out_resp_len = 1U;
+    return CTAP2_OK;
+}
+
+/*--------------------------------------------------------------------
  * CÀI ĐẶT GIAO DIỆN HÀM CÔNG KHAI (PUBLIC API)
  *--------------------------------------------------------------------*/
 
@@ -1002,8 +1393,25 @@ app_err_t ctap2_handle_cbor(ctap2_ctx_t   *ctx,
                                                out_need_up);
             break;
 
+        case CTAP2_CMD_GET_ASSERTION:
+            status = ctap2_cmd_get_assertion(ctx,
+                                             &req[1],
+                                             (size_t)req_len - 1U,
+                                             resp,
+                                             out_resp_len,
+                                             out_need_up);
+            break;
+
         case CTAP2_CMD_GET_INFO:
             status = ctap2_cmd_get_info(ctx, req_len, resp, out_resp_len);
+            break;
+
+        case CTAP2_CMD_RESET:
+            status = ctap2_cmd_reset(ctx, req_len, resp, out_resp_len, out_need_up);
+            break;
+
+        case CTAP2_CMD_GET_NEXT_ASSERTION:
+            status = ctap2_cmd_get_next_assertion(ctx, req_len, resp, out_resp_len);
             break;
 
         default:
