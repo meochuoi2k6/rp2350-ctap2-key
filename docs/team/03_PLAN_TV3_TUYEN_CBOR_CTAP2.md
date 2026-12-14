@@ -70,10 +70,10 @@ Hàm chính `ctap2_handle_cbor(ctap2_ctx_t *ctx, const uint8_t *req, uint16_t re
 
 | STT | Hạng mục công việc | Đầu ra | Trạng thái |
 | :-: | :--- | :--- | :---: |
-| 1 | Khởi tạo nhánh `feat/tv3-tuyen-cbor-ctap2`, cài đặt `cbor_codec.h/.c` (độc lập, bắt đầu ngay không cần chờ `crypto_if.h`) | `src/module/ctap2/cbor_codec.*` | `[ ]` |
-| 2 | Sau khi `WP-01` đẩy `src/interface/crypto_if.h` lên `main`, cài đặt `ctap2.h/.c` (DER + `authData` + 5 lệnh CTAP2) | `src/module/ctap2/ctap2.*` | `[ ]` |
-| 3 | Cài đặt Mock `crypto_if_t` và bộ test vector trong `tests/test_cbor_ctap2_host.c` | `tests/test_cbor_ctap2_host.c` | `[ ]` |
-| 4 | Biên dịch & vượt qua 100% test case với cờ `MISRA-C:2012 -Werror`, tạo Pull Request vào `main` | PR đạt chuẩn tích hợp Mốc 2 | `[ ]` |
+| 1 | Khởi tạo nhánh `feat/tv3-tuyen-cbor-ctap2`, cài đặt `cbor_codec.h/.c` (độc lập, bắt đầu ngay không cần chờ `crypto_if.h`) | `src/module/ctap2/cbor_codec.*` | `[x]` |
+| 2 | Sau khi `WP-01` đẩy `src/interface/crypto_if.h` lên `main`, cài đặt `ctap2.h/.c` (DER + `authData` + 5 lệnh CTAP2) | `src/module/ctap2/ctap2.*` | `[x]` |
+| 3 | Cài đặt Mock `crypto_if_t` và bộ test vector trong `tests/test_cbor_ctap2_host.c` | `tests/test_cbor_ctap2_host.c` | `[x]` |
+| 4 | Biên dịch & vượt qua 100% test case với cờ `MISRA-C:2012 -Werror`, tạo Pull Request vào `main` | PR đạt chuẩn tích hợp Mốc 2 | `[x]` |
 
 ---
 
