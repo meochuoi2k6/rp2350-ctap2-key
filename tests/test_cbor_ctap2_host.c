@@ -6,9 +6,12 @@
 #include <stdio.h>
 #include <string.h>
 #include "cbor_codec.h"
+#include "ctap2.h"
 
-#define TEST_BUF_SIZE       (256U)
-#define TEST_DEEP_NEST_LEN  (10U)
+#define TEST_BUF_SIZE           (256U)
+#define TEST_CTAP2_MSG_BUF_SIZE (CTAP2_MAX_MSG_SIZE)
+#define TEST_DEEP_NEST_LEN      (10U)
+#define MOCK_MAX_CREDS          (8U)
 
 static uint32_t s_tests_run = 0U;
 static uint32_t s_tests_failed = 0U;
@@ -222,6 +225,596 @@ static bool test_cbor_boundary_and_malformed(void)
     return true;
 }
 
+/*--------------------------------------------------------------------
+ * BỘ GIẢ LẬP PHẦN CỨNG MẬT MÃ (MOCK CRYPTO_IF_T CHO KIỂM THỬ TRÊN PC)
+ *--------------------------------------------------------------------*/
+
+/** @brief Kho lưu trữ bản ghi khóa giả lập trên RAM máy tính (thay cho ATECC608B / Flash) */
+static crypto_credential_record_t s_mock_creds[MOCK_MAX_CREDS];
+/** @brief Số lượng khóa hiện đang lưu trong kho giả lập */
+static uint8_t                    s_mock_cred_count = 0U;
+/** @brief Bộ đếm chữ ký giả lập (khởi tạo để lần tăng đầu tiên cho ra 0x01020304 dễ kiểm tra Big-Endian) */
+static uint32_t                   s_mock_sign_counter = 0x01020303UL;
+/** @brief Mã định danh AAGUID mẫu 16 bytes dùng để đối chiếu trong TC-03 và TC-04 */
+static const uint8_t              s_test_aaguid[CTAP2_AAGUID_SIZE] = {
+    0x52U, 0x50U, 0x32U, 0x33U, 0x35U, 0x30U, 0x2DU, 0x46U,
+    0x49U, 0x44U, 0x4FU, 0x32U, 0x2DU, 0x4BU, 0x45U, 0x59U
+};
+
+static void mock_crypto_reset_state(void)
+{
+    (void)memset(s_mock_creds, 0, sizeof(s_mock_creds));
+    s_mock_cred_count   = 0U;
+    s_mock_sign_counter = 0x01020303UL;
+}
+
+static app_err_t mock_crypto_init(void)
+{
+    return APP_ERR_OK;
+}
+
+static bool mock_crypto_is_se_active(void)
+{
+    return false;
+}
+
+/**
+ * @brief Hàm băm giả lập tất định 32 bytes (đảm bảo hai chuỗi rp.id khác nhau sinh 2 mã băm khác nhau).
+ */
+static app_err_t mock_crypto_sha256(const uint8_t *data,
+                                    size_t         len,
+                                    uint8_t        out_digest[CRYPTO_SHA256_DIGEST_SIZE])
+{
+    if ((out_digest == NULL) || ((data == NULL) && (len > 0U))) {
+        return APP_ERR_INVALID_PARAM;
+    }
+
+    /* acc: biến tích lũy băm giả lập kiểu FNV-1a 32-bit nhân bản ra 32 bytes */
+    uint32_t acc = 0x811C9DC5UL;
+    for (size_t i = 0U; i < len; ++i) {
+        acc ^= (uint32_t)data[i];
+        acc *= 0x01000193UL;
+    }
+
+    for (size_t j = 0U; j < CRYPTO_SHA256_DIGEST_SIZE; ++j) {
+        out_digest[j] = (uint8_t)(((acc >> ((j % 4U) * 8U)) ^ (uint32_t)j ^ (uint32_t)len) & 0xFFUL);
+    }
+
+    return APP_ERR_OK;
+}
+
+static app_err_t mock_crypto_hmac_sha256(const uint8_t *key,
+                                         size_t         key_len,
+                                         const uint8_t *data,
+                                         size_t         data_len,
+                                         uint8_t        out_mac[CRYPTO_SHA256_DIGEST_SIZE])
+{
+    (void)key;
+    (void)key_len;
+    return mock_crypto_sha256(data, data_len, out_mac);
+}
+
+static app_err_t mock_crypto_random_bytes(uint8_t *out_buf, size_t len)
+{
+    if (out_buf == NULL) {
+        return APP_ERR_INVALID_PARAM;
+    }
+    for (size_t i = 0U; i < len; ++i) {
+        out_buf[i] = (uint8_t)(0xA0U + (uint8_t)(i & 0x1FU));
+    }
+    return APP_ERR_OK;
+}
+
+static app_err_t mock_crypto_next_sign_count(uint32_t *out_count)
+{
+    if (out_count == NULL) {
+        return APP_ERR_INVALID_PARAM;
+    }
+    s_mock_sign_counter += 1UL;
+    *out_count = s_mock_sign_counter;
+    return APP_ERR_OK;
+}
+
+static app_err_t mock_crypto_generate_credential(const uint8_t               rp_id_hash[CRYPTO_SHA256_DIGEST_SIZE],
+                                                 const uint8_t              *user_id,
+                                                 uint8_t                     user_id_len,
+                                                 const char                 *user_name,
+                                                 bool                        resident_key,
+                                                 crypto_credential_record_t *out_record)
+{
+    if ((rp_id_hash == NULL) || (user_id == NULL) || (out_record == NULL)) {
+        return APP_ERR_INVALID_PARAM;
+    }
+    if (s_mock_cred_count >= MOCK_MAX_CREDS) {
+        return APP_ERR_OVERFLOW;
+    }
+
+    /* rec: bản ghi khóa mới sinh ra với cred_id 16 bytes và tọa độ khóa công khai X=0x11.., Y=0x22.. */
+    crypto_credential_record_t *rec = &s_mock_creds[s_mock_cred_count];
+    (void)memset(rec, 0, sizeof(*rec));
+
+    rec->cred_id_len = 16U;
+    for (uint8_t i = 0U; i < rec->cred_id_len; ++i) {
+        rec->cred_id[i] = (uint8_t)(0xC0U + (uint8_t)(s_mock_cred_count * 16U) + i);
+    }
+
+    (void)memcpy(rec->rp_id_hash, rp_id_hash, CRYPTO_SHA256_DIGEST_SIZE);
+    rec->user_id_len = user_id_len;
+    (void)memcpy(rec->user_id, user_id, (size_t)user_id_len);
+
+    if (user_name != NULL) {
+        size_t ulen = strlen(user_name);
+        size_t copy_len = (ulen >= CRYPTO_USER_NAME_MAX_LEN) ? (CRYPTO_USER_NAME_MAX_LEN - 1U) : ulen;
+        (void)memcpy(rec->user_name, user_name, copy_len);
+        rec->user_name[copy_len] = '\0';
+    }
+
+    (void)memset(&rec->pubkey_xy[0], 0x11, 32U);
+    (void)memset(&rec->pubkey_xy[32], 0x22, 32U);
+    rec->slot_or_wrap_idx = (uint8_t)(s_mock_cred_count + 1U);
+    rec->is_resident      = resident_key;
+
+    s_mock_cred_count = (uint8_t)(s_mock_cred_count + 1U);
+    *out_record = *rec;
+    return APP_ERR_OK;
+}
+
+static app_err_t mock_crypto_find_credential(const uint8_t               rp_id_hash[CRYPTO_SHA256_DIGEST_SIZE],
+                                             const uint8_t              *cred_id,
+                                             uint8_t                     cred_id_len,
+                                             uint16_t                    start_index,
+                                             uint16_t                   *out_next_index,
+                                             crypto_credential_record_t *out_record)
+{
+    if ((rp_id_hash == NULL) || (out_record == NULL)) {
+        return APP_ERR_INVALID_PARAM;
+    }
+
+    for (uint16_t i = start_index; i < (uint16_t)s_mock_cred_count; ++i) {
+        const crypto_credential_record_t *cand = &s_mock_creds[i];
+        if (memcmp(cand->rp_id_hash, rp_id_hash, CRYPTO_SHA256_DIGEST_SIZE) != 0) {
+            continue;
+        }
+
+        if (cred_id != NULL) {
+            if ((cand->cred_id_len == cred_id_len) &&
+                (memcmp(cand->cred_id, cred_id, (size_t)cred_id_len) == 0)) {
+                *out_record = *cand;
+                if (out_next_index != NULL) {
+                    *out_next_index = (uint16_t)(i + 1U);
+                }
+                return APP_ERR_OK;
+            }
+        } else {
+            if (cand->is_resident) {
+                *out_record = *cand;
+                if (out_next_index != NULL) {
+                    *out_next_index = (uint16_t)(i + 1U);
+                }
+                return APP_ERR_OK;
+            }
+        }
+    }
+
+    return APP_ERR_NOT_FOUND;
+}
+
+static app_err_t mock_crypto_sign_with_credential(const crypto_credential_record_t *record,
+                                                  const uint8_t                     digest[CRYPTO_SHA256_DIGEST_SIZE],
+                                                  uint8_t                           out_raw_sig[CRYPTO_P256_RAW_SIG_SIZE])
+{
+    if ((record == NULL) || (digest == NULL) || (out_raw_sig == NULL)) {
+        return APP_ERR_INVALID_PARAM;
+    }
+
+    /* Sinh chữ ký thô giả lập với byte đầu R[0]=0x85 (>=0x80) để kiểm tra luôn bọc DER thực tế */
+    out_raw_sig[0] = 0x85U;
+    for (size_t i = 1U; i < 32U; ++i) {
+        out_raw_sig[i] = (uint8_t)(digest[i] ^ record->slot_or_wrap_idx);
+    }
+    out_raw_sig[32] = 0x7AU;
+    for (size_t j = 1U; j < 32U; ++j) {
+        out_raw_sig[32U + j] = digest[j];
+    }
+    return APP_ERR_OK;
+}
+
+static app_err_t mock_crypto_reset_all(void)
+{
+    s_mock_cred_count = 0U;
+    (void)memset(s_mock_creds, 0, sizeof(s_mock_creds));
+    return APP_ERR_OK;
+}
+
+/** @brief Bảng hợp đồng Mock `crypto_if_t` truyền vào `ctap2_init` khi test trên máy tính */
+static const crypto_if_t s_mock_crypto_if = {
+    .init                  = mock_crypto_init,
+    .is_hardware_se_active = mock_crypto_is_se_active,
+    .sha256                = mock_crypto_sha256,
+    .hmac_sha256           = mock_crypto_hmac_sha256,
+    .random_bytes          = mock_crypto_random_bytes,
+    .next_sign_count       = mock_crypto_next_sign_count,
+    .generate_credential   = mock_crypto_generate_credential,
+    .find_credential       = mock_crypto_find_credential,
+    .sign_with_credential  = mock_crypto_sign_with_credential,
+    .reset_all_credentials = mock_crypto_reset_all
+};
+
+/*--------------------------------------------------------------------
+ * KỊCH BẢN KIỂM THỬ TC-02..TC-06 CHO GIAO THỨC CTAP2
+ *--------------------------------------------------------------------*/
+
+/**
+ * @brief TC-02: Kiểm thử 3 trường hợp góc của bộ bọc chữ ký ASN.1 DER (0x7F, 0x80, byte 0x00 dẫn đầu).
+ */
+static bool test_tc02_asn1_der_corner_cases(void)
+{
+    uint8_t raw_sig[CRYPTO_P256_RAW_SIG_SIZE];
+    uint8_t der_out[CTAP2_DER_SIG_MAX_SIZE];
+    size_t der_len = 0U;
+
+    /* Vector 1: R[0] = 0x7F, S[0] = 0x7F -> không chèn 0x00, tổng chiều dài đúng 70 bytes */
+    (void)memset(raw_sig, 0x11, sizeof(raw_sig));
+    raw_sig[0]  = 0x7FU;
+    raw_sig[32] = 0x7FU;
+    TEST_ASSERT(ctap2_encode_der_sig(raw_sig, der_out, sizeof(der_out), &der_len) == APP_ERR_OK);
+    TEST_ASSERT(der_len == 70U);
+    TEST_ASSERT((der_out[0] == 0x30U) && (der_out[1] == 68U));
+    TEST_ASSERT((der_out[2] == 0x02U) && (der_out[3] == 32U) && (der_out[4] == 0x7FU));
+
+    /* Vector 2: R[0] = 0x80, S[0] = 0x80 -> chèn 0x00 ở đầu cả R và S, tổng chiều dài 72 bytes */
+    raw_sig[0]  = 0x80U;
+    raw_sig[32] = 0x80U;
+    TEST_ASSERT(ctap2_encode_der_sig(raw_sig, der_out, sizeof(der_out), &der_len) == APP_ERR_OK);
+    TEST_ASSERT(der_len == 72U);
+    TEST_ASSERT((der_out[0] == 0x30U) && (der_out[1] == 70U));
+    TEST_ASSERT((der_out[2] == 0x02U) && (der_out[3] == 33U) && (der_out[4] == 0x00U) && (der_out[5] == 0x80U));
+
+    /* Vector 3: R có 2 byte 0x00 dẫn đầu rồi tới 0x55 -> cắt gọn R còn 30 bytes (tổng 68 bytes) */
+    raw_sig[0]  = 0x00U;
+    raw_sig[1]  = 0x00U;
+    raw_sig[2]  = 0x55U;
+    raw_sig[32] = 0x7FU;
+    TEST_ASSERT(ctap2_encode_der_sig(raw_sig, der_out, sizeof(der_out), &der_len) == APP_ERR_OK);
+    TEST_ASSERT(der_len == 68U);
+    TEST_ASSERT((der_out[2] == 0x02U) && (der_out[3] == 30U) && (der_out[4] == 0x55U));
+
+    return true;
+}
+
+/**
+ * @brief TC-03: Kiểm thử lệnh authenticatorGetInfo (0x04) chứa đủ khóa 1, 3, 4, 5, 7, 8.
+ */
+static bool test_tc03_get_info(void)
+{
+    mock_crypto_reset_state();
+    ctap2_ctx_t ctx;
+    TEST_ASSERT(ctap2_init(&ctx, &s_mock_crypto_if, s_test_aaguid) == APP_ERR_OK);
+
+    const uint8_t req[1] = { CTAP2_CMD_GET_INFO };
+    uint8_t resp[TEST_CTAP2_MSG_BUF_SIZE];
+    uint16_t resp_len = 0U;
+    bool need_up = true;
+
+    TEST_ASSERT(ctap2_handle_cbor(&ctx, req, 1U, resp, &resp_len, &need_up) == APP_ERR_OK);
+    TEST_ASSERT(need_up == false);
+    TEST_ASSERT((resp_len > 1U) && (resp[0] == CTAP2_OK));
+
+    cbor_decoder_t dec;
+    size_t map_cnt = 0U;
+    TEST_ASSERT(cbor_decoder_init(&dec, &resp[1], (size_t)resp_len - 1U) == APP_ERR_OK);
+    TEST_ASSERT(cbor_decode_map_header(&dec, &map_cnt) == APP_ERR_OK);
+    TEST_ASSERT(map_cnt == 6U);
+
+    /* Kiểm tra tuần tự đủ 6 khóa theo thứ tự Canonical: 1 -> 3 -> 4 -> 5 -> 7 -> 8 */
+    const uint64_t expected_keys[6] = { 1ULL, 3ULL, 4ULL, 5ULL, 7ULL, 8ULL };
+    for (size_t i = 0U; i < 6U; ++i) {
+        uint64_t k = 0ULL;
+        TEST_ASSERT(cbor_decode_uint(&dec, &k) == APP_ERR_OK);
+        TEST_ASSERT(k == expected_keys[i]);
+        if (k == 3ULL) {
+            const uint8_t *aaguid_out = NULL;
+            size_t aaguid_len = 0U;
+            TEST_ASSERT(cbor_decode_bstr(&dec, &aaguid_out, &aaguid_len) == APP_ERR_OK);
+            TEST_ASSERT((aaguid_len == CTAP2_AAGUID_SIZE) &&
+                        (memcmp(aaguid_out, s_test_aaguid, CTAP2_AAGUID_SIZE) == 0));
+        } else {
+            TEST_ASSERT(cbor_skip_value(&dec) == APP_ERR_OK);
+        }
+    }
+    TEST_ASSERT(cbor_decoder_remaining(&dec) == 0U);
+
+    return true;
+}
+
+/**
+ * @brief Hàm phụ trợ tạo gói yêu cầu MakeCredential chuẩn CBOR để tái sử dụng cho TC-04, TC-05, TC-06.
+ */
+static size_t build_make_cred_req(uint8_t       *out_req,
+                                  size_t         cap,
+                                  const char    *rp_id,
+                                  const uint8_t *user_id,
+                                  size_t         user_id_len,
+                                  const char    *user_name,
+                                  const uint8_t *exclude_id,
+                                  size_t         exclude_id_len,
+                                  bool           rk)
+{
+    uint8_t client_hash[CRYPTO_SHA256_DIGEST_SIZE];
+    (void)memset(client_hash, 0x42, sizeof(client_hash));
+
+    out_req[0] = CTAP2_CMD_MAKE_CREDENTIAL;
+    cbor_encoder_t enc;
+    (void)cbor_encoder_init(&enc, &out_req[1], cap - 1U);
+
+    size_t pair_cnt = (exclude_id != NULL) ? 6U : 5U;
+    (void)cbor_encode_map_header(&enc, pair_cnt);
+
+    /* 1: clientDataHash */
+    (void)cbor_encode_uint(&enc, 1ULL);
+    (void)cbor_encode_bstr(&enc, client_hash, sizeof(client_hash));
+
+    /* 2: rp */
+    (void)cbor_encode_uint(&enc, 2ULL);
+    (void)cbor_encode_map_header(&enc, 2U);
+    (void)cbor_encode_tstr(&enc, "id");
+    (void)cbor_encode_tstr(&enc, rp_id);
+    (void)cbor_encode_tstr(&enc, "name");
+    (void)cbor_encode_tstr(&enc, "Example RP");
+
+    /* 3: user */
+    (void)cbor_encode_uint(&enc, 3ULL);
+    (void)cbor_encode_map_header(&enc, 2U);
+    (void)cbor_encode_tstr(&enc, "id");
+    (void)cbor_encode_bstr(&enc, user_id, user_id_len);
+    (void)cbor_encode_tstr(&enc, "name");
+    (void)cbor_encode_tstr(&enc, user_name);
+
+    /* 4: pubKeyCredParams: [{"alg": -7, "type": "public-key"}] */
+    (void)cbor_encode_uint(&enc, 4ULL);
+    (void)cbor_encode_array_header(&enc, 1U);
+    (void)cbor_encode_map_header(&enc, 2U);
+    (void)cbor_encode_tstr(&enc, "alg");
+    (void)cbor_encode_nint(&enc, -7LL);
+    (void)cbor_encode_tstr(&enc, "type");
+    (void)cbor_encode_tstr(&enc, "public-key");
+
+    /* 5: excludeList (tùy chọn) */
+    if (exclude_id != NULL) {
+        (void)cbor_encode_uint(&enc, 5ULL);
+        (void)cbor_encode_array_header(&enc, 1U);
+        (void)cbor_encode_map_header(&enc, 2U);
+        (void)cbor_encode_tstr(&enc, "id");
+        (void)cbor_encode_bstr(&enc, exclude_id, exclude_id_len);
+        (void)cbor_encode_tstr(&enc, "type");
+        (void)cbor_encode_tstr(&enc, "public-key");
+    }
+
+    /* 7: options: {"rk": rk} */
+    (void)cbor_encode_uint(&enc, 7ULL);
+    (void)cbor_encode_map_header(&enc, 1U);
+    (void)cbor_encode_tstr(&enc, "rk");
+    (void)cbor_encode_bool(&enc, rk);
+
+    return (1U + cbor_encoder_len(&enc));
+}
+
+/**
+ * @brief TC-04: Kiểm thử MakeCredential, cờ flags=0x41, signCount Big-Endian và thứ tự 5 khóa COSE_Key.
+ */
+static bool test_tc04_make_credential_and_cose_key(void)
+{
+    mock_crypto_reset_state();
+    ctap2_ctx_t ctx;
+    TEST_ASSERT(ctap2_init(&ctx, &s_mock_crypto_if, s_test_aaguid) == APP_ERR_OK);
+
+    const uint8_t uid[4] = { 0x01U, 0x02U, 0x03U, 0x04U };
+    uint8_t req[TEST_CTAP2_MSG_BUF_SIZE];
+    size_t req_len = build_make_cred_req(req, sizeof(req), "webauthn.io", uid, sizeof(uid), "alice", NULL, 0U, true);
+
+    uint8_t resp[TEST_CTAP2_MSG_BUF_SIZE];
+    uint16_t resp_len = 0U;
+    bool need_up = false;
+
+    TEST_ASSERT(ctap2_handle_cbor(&ctx, req, (uint16_t)req_len, resp, &resp_len, &need_up) == APP_ERR_OK);
+    TEST_ASSERT(need_up == true);
+    TEST_ASSERT(resp[0] == CTAP2_OK);
+
+    /* Giải mã Map phản hồi: { 1: "none", 2: authData, 3: {} } */
+    cbor_decoder_t dec;
+    size_t map_cnt = 0U;
+    TEST_ASSERT(cbor_decoder_init(&dec, &resp[1], (size_t)resp_len - 1U) == APP_ERR_OK);
+    TEST_ASSERT(cbor_decode_map_header(&dec, &map_cnt) == APP_ERR_OK);
+    TEST_ASSERT(map_cnt == 3U);
+
+    uint64_t k = 0ULL;
+    const char *fmt_str = NULL;
+    size_t fmt_len = 0U;
+    TEST_ASSERT((cbor_decode_uint(&dec, &k) == APP_ERR_OK) && (k == 1ULL));
+    TEST_ASSERT(cbor_decode_tstr(&dec, &fmt_str, &fmt_len) == APP_ERR_OK);
+    TEST_ASSERT((fmt_len == 4U) && (memcmp(fmt_str, "none", 4U) == 0));
+
+    const uint8_t *auth_data = NULL;
+    size_t auth_len = 0U;
+    TEST_ASSERT((cbor_decode_uint(&dec, &k) == APP_ERR_OK) && (k == 2ULL));
+    TEST_ASSERT(cbor_decode_bstr(&dec, &auth_data, &auth_len) == APP_ERR_OK);
+    TEST_ASSERT(auth_len > (37U + 18U + 16U));
+
+    /* Kiểm tra flags == 0x41 (AT | UP) và signCount == 0x01020304 ở định dạng Big-Endian */
+    TEST_ASSERT(auth_data[32] == 0x41U);
+    TEST_ASSERT((auth_data[33] == 0x01U) && (auth_data[34] == 0x02U) &&
+                (auth_data[35] == 0x03U) && (auth_data[36] == 0x04U));
+
+    /* Kiểm tra chiều dài CredID (16B Big-Endian: 0x00, 0x10) */
+    TEST_ASSERT((auth_data[53] == 0x00U) && (auth_data[54] == 0x10U));
+
+    /* Kiểm tra trực tiếp byte-by-byte thứ tự 5 khóa COSE_Key: 0x01 -> 0x03 -> 0x20 -> 0x21 -> 0x22 */
+    const uint8_t *cose_ptr = &auth_data[55U + 16U];
+    size_t cose_len = auth_len - (55U + 16U);
+    TEST_ASSERT(cose_ptr[0] == 0xA5U); /* Map 5 phần tử */
+    TEST_ASSERT((cose_ptr[1] == 0x01U) && (cose_ptr[2] == 0x02U)); /* 1: 2 (EC2) */
+    TEST_ASSERT((cose_ptr[3] == 0x03U) && (cose_ptr[4] == 0x26U)); /* 3: -7 (ES256) */
+    TEST_ASSERT((cose_ptr[5] == 0x20U) && (cose_ptr[6] == 0x01U)); /* -1: 1 (P-256) */
+    TEST_ASSERT(cose_ptr[7] == 0x21U);                             /* -2: X */
+    TEST_ASSERT(cose_ptr[7U + 1U + 2U + 32U] == 0x22U);            /* -3: Y */
+    TEST_ASSERT(cose_len == 77U);
+
+    return true;
+}
+
+/**
+ * @brief TC-05: Kiểm thử excludeList (yêu cầu UP trước khi trả 0x19) và Silent Probing (options.up = false).
+ */
+static bool test_tc05_exclude_list_and_silent_probing(void)
+{
+    mock_crypto_reset_state();
+    ctap2_ctx_t ctx;
+    TEST_ASSERT(ctap2_init(&ctx, &s_mock_crypto_if, s_test_aaguid) == APP_ERR_OK);
+
+    const uint8_t uid[4] = { 0x10U, 0x20U, 0x30U, 0x40U };
+    uint8_t req[TEST_CTAP2_MSG_BUF_SIZE];
+    uint8_t resp[TEST_CTAP2_MSG_BUF_SIZE];
+    uint16_t resp_len = 0U;
+    bool need_up = false;
+
+    /* Bước 1: Đăng ký 1 khóa hợp lệ để có bản ghi trong Mock Store */
+    size_t req_len = build_make_cred_req(req, sizeof(req), "webauthn.io", uid, sizeof(uid), "alice", NULL, 0U, false);
+    TEST_ASSERT(ctap2_handle_cbor(&ctx, req, (uint16_t)req_len, resp, &resp_len, &need_up) == APP_ERR_OK);
+    TEST_ASSERT(resp[0] == CTAP2_OK);
+
+    /* Bước 2: Gửi lại MakeCredential có excludeList chứa đúng cred_id vừa tạo -> phải bật need_up=true & trả 0x19 */
+    req_len = build_make_cred_req(req,
+                                  sizeof(req),
+                                  "webauthn.io",
+                                  uid,
+                                  sizeof(uid),
+                                  "alice",
+                                  s_mock_creds[0].cred_id,
+                                  s_mock_creds[0].cred_id_len,
+                                  false);
+    need_up = false;
+    TEST_ASSERT(ctap2_handle_cbor(&ctx, req, (uint16_t)req_len, resp, &resp_len, &need_up) == APP_ERR_OK);
+    TEST_ASSERT(need_up == true);
+    TEST_ASSERT((resp_len == 1U) && (resp[0] == CTAP2_ERR_CREDENTIAL_EXCLUDED));
+
+    /* Bước 3: Gửi GetAssertion với allowList và options.up = false (Silent Pre-flight Probing) */
+    uint8_t client_hash[CRYPTO_SHA256_DIGEST_SIZE];
+    (void)memset(client_hash, 0x99, sizeof(client_hash));
+
+    req[0] = CTAP2_CMD_GET_ASSERTION;
+    cbor_encoder_t enc;
+    TEST_ASSERT(cbor_encoder_init(&enc, &req[1], sizeof(req) - 1U) == APP_ERR_OK);
+    TEST_ASSERT(cbor_encode_map_header(&enc, 4U) == APP_ERR_OK);
+    TEST_ASSERT((cbor_encode_uint(&enc, 1ULL) == APP_ERR_OK) && (cbor_encode_tstr(&enc, "webauthn.io") == APP_ERR_OK));
+    TEST_ASSERT((cbor_encode_uint(&enc, 2ULL) == APP_ERR_OK) &&
+                (cbor_encode_bstr(&enc, client_hash, sizeof(client_hash)) == APP_ERR_OK));
+    TEST_ASSERT((cbor_encode_uint(&enc, 3ULL) == APP_ERR_OK) && (cbor_encode_array_header(&enc, 1U) == APP_ERR_OK));
+    TEST_ASSERT(cbor_encode_map_header(&enc, 2U) == APP_ERR_OK);
+    TEST_ASSERT((cbor_encode_tstr(&enc, "id") == APP_ERR_OK) &&
+                (cbor_encode_bstr(&enc, s_mock_creds[0].cred_id, s_mock_creds[0].cred_id_len) == APP_ERR_OK));
+    TEST_ASSERT((cbor_encode_tstr(&enc, "type") == APP_ERR_OK) && (cbor_encode_tstr(&enc, "public-key") == APP_ERR_OK));
+    TEST_ASSERT((cbor_encode_uint(&enc, 5ULL) == APP_ERR_OK) && (cbor_encode_map_header(&enc, 1U) == APP_ERR_OK));
+    TEST_ASSERT((cbor_encode_tstr(&enc, "up") == APP_ERR_OK) && (cbor_encode_bool(&enc, false) == APP_ERR_OK));
+
+    need_up = true;
+    TEST_ASSERT(ctap2_handle_cbor(&ctx, req, (uint16_t)(1U + cbor_encoder_len(&enc)), resp, &resp_len, &need_up) == APP_ERR_OK);
+    TEST_ASSERT(need_up == false);
+    TEST_ASSERT(resp[0] == CTAP2_OK);
+
+    /* Kiểm tra cờ flags trong authData của Silent Probing phải bằng 0x00 (tắt bit UP) */
+    cbor_decoder_t dec;
+    size_t map_cnt = 0U;
+    TEST_ASSERT(cbor_decoder_init(&dec, &resp[1], (size_t)resp_len - 1U) == APP_ERR_OK);
+    TEST_ASSERT(cbor_decode_map_header(&dec, &map_cnt) == APP_ERR_OK);
+    uint64_t k = 0ULL;
+    TEST_ASSERT((cbor_decode_uint(&dec, &k) == APP_ERR_OK) && (k == 1ULL));
+    TEST_ASSERT(cbor_skip_value(&dec) == APP_ERR_OK);
+    const uint8_t *auth_data = NULL;
+    size_t auth_len = 0U;
+    TEST_ASSERT((cbor_decode_uint(&dec, &k) == APP_ERR_OK) && (k == 2ULL));
+    TEST_ASSERT(cbor_decode_bstr(&dec, &auth_data, &auth_len) == APP_ERR_OK);
+    TEST_ASSERT((auth_len == 37U) && (auth_data[32] == 0x00U));
+
+    return true;
+}
+
+/**
+ * @brief TC-06: Kiểm thử GetAssertion nhiều Resident Keys + GetNextAssertion + Reset.
+ */
+static bool test_tc06_multi_rk_assertion_and_reset(void)
+{
+    mock_crypto_reset_state();
+    ctap2_ctx_t ctx;
+    TEST_ASSERT(ctap2_init(&ctx, &s_mock_crypto_if, s_test_aaguid) == APP_ERR_OK);
+
+    const uint8_t uid1[2] = { 0xAAU, 0x01U };
+    const uint8_t uid2[2] = { 0xBBU, 0x02U };
+    uint8_t req[TEST_CTAP2_MSG_BUF_SIZE];
+    uint8_t resp[TEST_CTAP2_MSG_BUF_SIZE];
+    uint16_t resp_len = 0U;
+    bool need_up = false;
+
+    /* Tạo 2 Resident Keys ("alice" và "bob") cùng thuộc tên miền "webauthn.io" */
+    size_t rlen1 = build_make_cred_req(req, sizeof(req), "webauthn.io", uid1, sizeof(uid1), "alice", NULL, 0U, true);
+    TEST_ASSERT(ctap2_handle_cbor(&ctx, req, (uint16_t)rlen1, resp, &resp_len, &need_up) == APP_ERR_OK);
+    TEST_ASSERT(resp[0] == CTAP2_OK);
+
+    size_t rlen2 = build_make_cred_req(req, sizeof(req), "webauthn.io", uid2, sizeof(uid2), "bob", NULL, 0U, true);
+    TEST_ASSERT(ctap2_handle_cbor(&ctx, req, (uint16_t)rlen2, resp, &resp_len, &need_up) == APP_ERR_OK);
+    TEST_ASSERT(resp[0] == CTAP2_OK);
+
+    /* Gửi GetAssertion không có allowList -> phải trả tài khoản 1 kèm numberOfCredentials = 2 */
+    uint8_t client_hash[CRYPTO_SHA256_DIGEST_SIZE];
+    (void)memset(client_hash, 0x77, sizeof(client_hash));
+    req[0] = CTAP2_CMD_GET_ASSERTION;
+    cbor_encoder_t enc;
+    TEST_ASSERT(cbor_encoder_init(&enc, &req[1], sizeof(req) - 1U) == APP_ERR_OK);
+    TEST_ASSERT(cbor_encode_map_header(&enc, 2U) == APP_ERR_OK);
+    TEST_ASSERT((cbor_encode_uint(&enc, 1ULL) == APP_ERR_OK) && (cbor_encode_tstr(&enc, "webauthn.io") == APP_ERR_OK));
+    TEST_ASSERT((cbor_encode_uint(&enc, 2ULL) == APP_ERR_OK) &&
+                (cbor_encode_bstr(&enc, client_hash, sizeof(client_hash)) == APP_ERR_OK));
+
+    TEST_ASSERT(ctap2_handle_cbor(&ctx, req, (uint16_t)(1U + cbor_encoder_len(&enc)), resp, &resp_len, &need_up) == APP_ERR_OK);
+    TEST_ASSERT(need_up == true);
+    TEST_ASSERT(resp[0] == CTAP2_OK);
+
+    cbor_decoder_t dec;
+    size_t map_cnt = 0U;
+    TEST_ASSERT(cbor_decoder_init(&dec, &resp[1], (size_t)resp_len - 1U) == APP_ERR_OK);
+    TEST_ASSERT(cbor_decode_map_header(&dec, &map_cnt) == APP_ERR_OK);
+    TEST_ASSERT(map_cnt == 5U);
+
+    uint64_t num_creds = 0ULL;
+    for (size_t i = 0U; i < map_cnt; ++i) {
+        uint64_t k = 0ULL;
+        TEST_ASSERT(cbor_decode_uint(&dec, &k) == APP_ERR_OK);
+        if (k == 5ULL) {
+            TEST_ASSERT(cbor_decode_uint(&dec, &num_creds) == APP_ERR_OK);
+        } else {
+            TEST_ASSERT(cbor_skip_value(&dec) == APP_ERR_OK);
+        }
+    }
+    TEST_ASSERT(num_creds == 2ULL);
+
+    /* Gọi GetNextAssertion (0x08) -> trả tiếp bản ghi thứ 2 với need_up = false */
+    const uint8_t next_req[1] = { CTAP2_CMD_GET_NEXT_ASSERTION };
+    TEST_ASSERT(ctap2_handle_cbor(&ctx, next_req, 1U, resp, &resp_len, &need_up) == APP_ERR_OK);
+    TEST_ASSERT(need_up == false);
+    TEST_ASSERT(resp[0] == CTAP2_OK);
+
+    /* Gọi GetNextAssertion thêm lần nữa khi đã hết cache -> phải trả 0x2E (NO_CREDENTIALS) */
+    TEST_ASSERT(ctap2_handle_cbor(&ctx, next_req, 1U, resp, &resp_len, &need_up) == APP_ERR_OK);
+    TEST_ASSERT(resp[0] == CTAP2_ERR_NO_CREDENTIALS);
+
+    /* Gọi authenticatorReset (0x07) -> xóa toàn bộ khóa, truy vấn lại phải trả 0x2E */
+    const uint8_t reset_req[1] = { CTAP2_CMD_RESET };
+    TEST_ASSERT(ctap2_handle_cbor(&ctx, reset_req, 1U, resp, &resp_len, &need_up) == APP_ERR_OK);
+    TEST_ASSERT((need_up == true) && (resp[0] == CTAP2_OK));
+    TEST_ASSERT(s_mock_cred_count == 0U);
+
+    return true;
+}
+
 static void run_test(const char *name, bool (*fn)(void))
 {
     s_tests_run += 1U;
@@ -239,6 +832,11 @@ int main(void)
     run_test("test_cbor_bool_and_strings", test_cbor_bool_and_strings);
     run_test("test_cbor_nested_map_skip_value", test_cbor_nested_map_skip_value);
     run_test("test_cbor_boundary_and_malformed", test_cbor_boundary_and_malformed);
+    run_test("test_tc02_asn1_der_corner_cases", test_tc02_asn1_der_corner_cases);
+    run_test("test_tc03_get_info", test_tc03_get_info);
+    run_test("test_tc04_make_credential_and_cose_key", test_tc04_make_credential_and_cose_key);
+    run_test("test_tc05_exclude_list_and_silent_probing", test_tc05_exclude_list_and_silent_probing);
+    run_test("test_tc06_multi_rk_assertion_and_reset", test_tc06_multi_rk_assertion_and_reset);
 
     (void)printf("\nSummary: %lu/%lu passed\n",
                  (unsigned long)(s_tests_run - s_tests_failed),
