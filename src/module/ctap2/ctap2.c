@@ -13,10 +13,10 @@
 #include <string.h>
 
 /*--------------------------------------------------------------------
- * HẰNG SỐ ĐỊNH DẠNG NHỊ PHÂN ASN.1 DER & GETINFO
+ * HẰNG SỐ ĐỊNH DẠNG NHỊ PHÂN ASN.1 DER, COSE_KEY & AUTHENTICATOR DATA
  *--------------------------------------------------------------------*/
 
-/** @brief Kích thước một thành phần chữ ký R hoặc S của đường cong P-256 (32 bytes) */
+/** @brief Kích thước một tọa độ X/Y hoặc thành phần chữ ký R/S của đường cong P-256 (32 bytes) */
 #define CTAP2_P256_COORD_SIZE           (32U)
 /** @brief Nhãn ASN.1 DER cho cấu trúc SEQUENCE (0x30) */
 #define CTAP2_DER_TAG_SEQUENCE          (0x30U)
@@ -24,6 +24,34 @@
 #define CTAP2_DER_TAG_INTEGER           (0x02U)
 /** @brief Mặt nạ kiểm tra bit dấu cao nhất (MSB = bit 7) của một byte */
 #define CTAP2_MSB_SIGN_MASK             (0x80U)
+
+/** @brief Kích thước phần đầu cố định của authenticatorData: 32B rpIdHash + 1B flags + 4B signCount */
+#define CTAP2_AUTHDATA_BASE_SIZE        (37U)
+/** @brief Kích thước tối đa của mảng nhị phân authenticatorData (bytes) */
+#define CTAP2_AUTHDATA_MAX_SIZE         (256U)
+
+/** @brief Số lượng cặp khóa-giá trị bắt buộc trong cấu trúc khóa công khai COSE_Key */
+#define CTAP2_COSE_KEY_PAIR_COUNT       (5U)
+/** @brief COSE Key Label 1 (kty): loại khóa mật mã */
+#define CTAP2_COSE_KEY_LABEL_KTY        (1ULL)
+/** @brief COSE Key Label 3 (alg): mã thuật toán chữ ký số */
+#define CTAP2_COSE_KEY_LABEL_ALG        (3ULL)
+/** @brief COSE Key Label -1 (crv): mã đường cong Elliptic */
+#define CTAP2_COSE_KEY_LABEL_CRV        (-1LL)
+/** @brief COSE Key Label -2 (x): tọa độ X 32 bytes của khóa công khai */
+#define CTAP2_COSE_KEY_LABEL_X          (-2LL)
+/** @brief COSE Key Label -3 (y): tọa độ Y 32 bytes của khóa công khai */
+#define CTAP2_COSE_KEY_LABEL_Y          (-3LL)
+/** @brief Giá trị COSE kty = 2: Elliptic Curve 2 tọa độ (EC2) */
+#define CTAP2_COSE_KTY_EC2              (2ULL)
+/** @brief Giá trị COSE alg = -7: thuật toán ECDSA P-256 với SHA-256 (ES256) */
+#define CTAP2_COSE_ALG_ES256            (-7LL)
+/** @brief Giá trị COSE crv = 1: đường cong chuẩn NIST P-256 */
+#define CTAP2_COSE_CRV_P256             (1ULL)
+
+/*--------------------------------------------------------------------
+ * HẰNG SỐ KHÓA CBOR CỦA LỆNH GETINFO & MAKECREDENTIAL
+ *--------------------------------------------------------------------*/
 
 /** @brief Khóa Map số 1 của GetInfo: danh sách phiên bản giao thức (versions) */
 #define CTAP2_INFO_KEY_VERSIONS         (1ULL)
@@ -42,9 +70,62 @@
 /** @brief Tổng số tùy chọn trả về trong Map con `options` của GetInfo ("rk", "up", "plat") */
 #define CTAP2_INFO_OPTIONS_COUNT        (3U)
 
+/** @brief Khóa tham số 1 của MakeCredential: clientDataHash (32 bytes) */
+#define CTAP2_MC_REQ_CLIENT_DATA_HASH   (1ULL)
+/** @brief Khóa tham số 2 của MakeCredential: thông tin Relying Party (rp) */
+#define CTAP2_MC_REQ_RP                 (2ULL)
+/** @brief Khóa tham số 3 của MakeCredential: thông tin tài khoản người dùng (user) */
+#define CTAP2_MC_REQ_USER               (3ULL)
+/** @brief Khóa tham số 4 của MakeCredential: danh sách thuật toán hỗ trợ (pubKeyCredParams) */
+#define CTAP2_MC_REQ_PUBKEY_PARAMS      (4ULL)
+/** @brief Khóa tham số 5 của MakeCredential: danh sách khóa loại trừ (excludeList) */
+#define CTAP2_MC_REQ_EXCLUDE_LIST       (5ULL)
+/** @brief Khóa tham số 7 của MakeCredential: bảng tùy chọn (options: rk, uv) */
+#define CTAP2_MC_REQ_OPTIONS            (7ULL)
+
+/** @brief Khóa phản hồi 1 của MakeCredential: định dạng chứng thực (fmt) */
+#define CTAP2_MC_RESP_FMT               (1ULL)
+/** @brief Khóa phản hồi 2 của MakeCredential: dữ liệu xác thực nhị phân (authData) */
+#define CTAP2_MC_RESP_AUTH_DATA         (2ULL)
+/** @brief Khóa phản hồi 3 của MakeCredential: đối tượng chứng thực (attStmt) */
+#define CTAP2_MC_RESP_ATT_STMT          (3ULL)
+/** @brief Số cặp key-value trong Map phản hồi của MakeCredential */
+#define CTAP2_MC_RESP_MAP_COUNT         (3U)
+
 /*--------------------------------------------------------------------
- * HÀM NỘI BỘ BỌC CHỮ KÝ ASN.1 DER (STATIC HELPERS)
+ * CẤU TRÚC TẠM LƯU MÔ TẢ KHÓA ZERO-COPY (CREDENTIAL DESCRIPTOR)
  *--------------------------------------------------------------------*/
+
+/**
+ * @brief Lưu tham chiếu zero-copy tới một phần tử `"public-key"` trong excludeList / allowList.
+ */
+typedef struct {
+    const uint8_t *id_ptr;  /**< Con trỏ trỏ trực tiếp vào vùng byte `cred_id` trong gói CBOR đầu vào */
+    uint8_t        id_len;  /**< Độ dài của `cred_id` (1..64 bytes) */
+    bool           valid;   /**< Cờ đánh dấu phần tử này là loại `"public-key"` có độ dài hợp lệ */
+} ctap2_cred_desc_t;
+
+/*--------------------------------------------------------------------
+ * HÀM NỘI BỘ TIỆN ÍCH CHUỖI, ASN.1 DER, COSE_KEY & AUTHDATA
+ *--------------------------------------------------------------------*/
+
+/**
+ * @brief So sánh chuỗi ký tự CBOR zero-copy (không có '\0') với một chuỗi hằng C.
+ * @param[in] str_ptr Con trỏ tới chuỗi ký tự giải mã từ CBOR.
+ * @param[in] str_len Độ dài thực tế của chuỗi CBOR.
+ * @param[in] literal Chuỗi hằng C kết thúc bằng '\0' cần đối chiếu.
+ * @return bool `true` nếu khớp hoàn toàn cả độ dài lẫn nội dung từng ký tự.
+ */
+static bool ctap2_tstr_equals(const char *str_ptr, size_t str_len, const char *literal)
+{
+    /* lit_len: độ dài của chuỗi hằng C cần so sánh */
+    size_t lit_len = strlen(literal);
+    if ((str_ptr == NULL) || (str_len != lit_len)) {
+        return false;
+    }
+
+    return (memcmp(str_ptr, literal, lit_len) == 0);
+}
 
 /**
  * @brief Tính toán lát cắt chuẩn ASN.1 INTEGER cho một thành phần 32-byte (R hoặc S).
@@ -74,17 +155,243 @@ static void ctap2_prepare_der_integer(const uint8_t raw_comp[CTAP2_P256_COORD_SI
     *out_need_pad    = need_zero_pad;
 }
 
+/**
+ * @brief Mã hóa khóa công khai ECC P-256 thành cấu trúc `COSE_Key` chuẩn Canonical CBOR.
+ * @note Thứ tự 5 khóa bắt buộc theo giá trị byte mã hóa CBOR (RFC 7049 §3.9):
+ *       1 (0x01) -> 3 (0x03) -> -1 (0x20) -> -2 (0x21) -> -3 (0x22).
+ * @param[in,out] enc       Con trỏ tới bộ mã hóa CBOR đang mở trên vùng nhớ authData.
+ * @param[in]     pubkey_xy Mảng 64 bytes khóa công khai (`X [0..31] || Y [32..63]`).
+ * @return app_err_t `APP_ERR_OK` nếu thành công, mã lỗi nếu tràn buffer.
+ */
+static app_err_t ctap2_encode_cose_key(cbor_encoder_t *enc,
+                                       const uint8_t   pubkey_xy[CRYPTO_P256_PUBKEY_SIZE])
+{
+    if (cbor_encode_map_header(enc, CTAP2_COSE_KEY_PAIR_COUNT) != APP_ERR_OK) {
+        return APP_ERR_OVERFLOW;
+    }
+
+    /* Cặp 1: Key 1 (kty = 0x01) -> 2 (EC2) */
+    if ((cbor_encode_uint(enc, CTAP2_COSE_KEY_LABEL_KTY) != APP_ERR_OK) ||
+        (cbor_encode_uint(enc, CTAP2_COSE_KTY_EC2) != APP_ERR_OK)) {
+        return APP_ERR_OVERFLOW;
+    }
+
+    /* Cặp 2: Key 3 (alg = 0x03) -> -7 (ES256 = 0x26) */
+    if ((cbor_encode_uint(enc, CTAP2_COSE_KEY_LABEL_ALG) != APP_ERR_OK) ||
+        (cbor_encode_nint(enc, CTAP2_COSE_ALG_ES256) != APP_ERR_OK)) {
+        return APP_ERR_OVERFLOW;
+    }
+
+    /* Cặp 3: Key -1 (crv = 0x20) -> 1 (P-256) */
+    if ((cbor_encode_nint(enc, CTAP2_COSE_KEY_LABEL_CRV) != APP_ERR_OK) ||
+        (cbor_encode_uint(enc, CTAP2_COSE_CRV_P256) != APP_ERR_OK)) {
+        return APP_ERR_OVERFLOW;
+    }
+
+    /* Cặp 4: Key -2 (x = 0x21) -> 32 bytes đầu của pubkey_xy */
+    if ((cbor_encode_nint(enc, CTAP2_COSE_KEY_LABEL_X) != APP_ERR_OK) ||
+        (cbor_encode_bstr(enc, &pubkey_xy[0], CTAP2_P256_COORD_SIZE) != APP_ERR_OK)) {
+        return APP_ERR_OVERFLOW;
+    }
+
+    /* Cặp 5: Key -3 (y = 0x22) -> 32 bytes sau của pubkey_xy */
+    if ((cbor_encode_nint(enc, CTAP2_COSE_KEY_LABEL_Y) != APP_ERR_OK) ||
+        (cbor_encode_bstr(enc, &pubkey_xy[CTAP2_P256_COORD_SIZE], CTAP2_P256_COORD_SIZE) != APP_ERR_OK)) {
+        return APP_ERR_OVERFLOW;
+    }
+
+    return APP_ERR_OK;
+}
+
+/**
+ * @brief Đóng gói cấu trúc nhị phân `authenticatorData` (Big-Endian) cho MakeCredential & GetAssertion.
+ * @param[in]  ctx          Con trỏ ngữ cảnh CTAP2 (chứa `aaguid`).
+ * @param[in]  rp_id_hash   Mảng 32 bytes giá trị băm `SHA-256(rp.id)`.
+ * @param[in]  flags        Byte cờ trạng thái (`UP = 0x01`, `AT = 0x40`).
+ * @param[in]  sign_count   Giá trị bộ đếm chữ ký 32-bit (sẽ chuyển sang 4 bytes Big-Endian).
+ * @param[in]  attested_rec Con trỏ tới bản ghi khóa mới tạo (truyền `NULL` nếu không bật cờ `AT`).
+ * @param[out] out_buf      Bộ đệm đích chứa dữ liệu `authenticatorData`.
+ * @param[in]  out_cap      Dung lượng tối đa của `out_buf`.
+ * @param[out] out_len      Chiều dài thực tế của `authenticatorData` đã tạo.
+ * @return app_err_t `APP_ERR_OK` nếu đóng gói thành công.
+ */
+static app_err_t ctap2_build_auth_data(const ctap2_ctx_t                *ctx,
+                                       const uint8_t                     rp_id_hash[CRYPTO_SHA256_DIGEST_SIZE],
+                                       uint8_t                           flags,
+                                       uint32_t                          sign_count,
+                                       const crypto_credential_record_t *attested_rec,
+                                       uint8_t                          *out_buf,
+                                       size_t                            out_cap,
+                                       size_t                           *out_len)
+{
+    if (out_cap < CTAP2_AUTHDATA_BASE_SIZE) {
+        return APP_ERR_OVERFLOW;
+    }
+
+    /* Bytes 0..31: rpIdHash (32 bytes) */
+    (void)memcpy(&out_buf[0], rp_id_hash, CRYPTO_SHA256_DIGEST_SIZE);
+
+    /* Byte 32: cờ trạng thái flags (UP / UV / AT) */
+    out_buf[32] = flags;
+
+    /* Bytes 33..36: bộ đếm signCount ghi theo thứ tự Big-Endian (byte cao trước, byte thấp sau) */
+    out_buf[33] = (uint8_t)((sign_count >> 24U) & 0xFFU);
+    out_buf[34] = (uint8_t)((sign_count >> 16U) & 0xFFU);
+    out_buf[35] = (uint8_t)((sign_count >> 8U) & 0xFFU);
+    out_buf[36] = (uint8_t)(sign_count & 0xFFU);
+
+    /* pos: tổng số byte đã ghi vào out_buf tính tới thời điểm hiện tại */
+    size_t pos = CTAP2_AUTHDATA_BASE_SIZE;
+
+    /* Nếu có bản ghi khóa đính kèm (cờ AT bật trong MakeCredential) thì nối thêm Attested Data */
+    if (attested_rec != NULL) {
+        /* cred_len: độ dài thực tế của Credential ID mới tạo */
+        size_t cred_len = (size_t)attested_rec->cred_id_len;
+        /* fixed_ext_len: 16B AAGUID + 2B chiều dài CredID + cred_len bytes CredID */
+        size_t fixed_ext_len = CTAP2_AAGUID_SIZE + 2U + cred_len;
+
+        if ((cred_len == 0U) || (cred_len > CRYPTO_CRED_ID_MAX_SIZE) ||
+            (fixed_ext_len > (out_cap - pos))) {
+            return APP_ERR_OVERFLOW;
+        }
+
+        /* Ghi 16 bytes AAGUID */
+        (void)memcpy(&out_buf[pos], ctx->aaguid, CTAP2_AAGUID_SIZE);
+        pos += CTAP2_AAGUID_SIZE;
+
+        /* Ghi 2 bytes độ dài Credential ID theo chuẩn Big-Endian */
+        uint16_t cred_len_u16 = (uint16_t)cred_len;
+        out_buf[pos] = (uint8_t)((cred_len_u16 >> 8U) & 0xFFU);
+        pos += 1U;
+        out_buf[pos] = (uint8_t)(cred_len_u16 & 0xFFU);
+        pos += 1U;
+
+        /* Ghi mảng byte Credential ID */
+        (void)memcpy(&out_buf[pos], attested_rec->cred_id, cred_len);
+        pos += cred_len;
+
+        /* cose_enc: bộ mã hóa CBOR đặt nối tiếp ngay sau Credential ID để ghi COSE_Key */
+        cbor_encoder_t cose_enc;
+        if (cbor_encoder_init(&cose_enc, &out_buf[pos], out_cap - pos) != APP_ERR_OK) {
+            return APP_ERR_OVERFLOW;
+        }
+        if (ctap2_encode_cose_key(&cose_enc, attested_rec->pubkey_xy) != APP_ERR_OK) {
+            return APP_ERR_OVERFLOW;
+        }
+        pos += cbor_encoder_len(&cose_enc);
+    }
+
+    *out_len = pos;
+    return APP_ERR_OK;
+}
+
+/**
+ * @brief Giải mã một phần tử Map `PublicKeyCredentialDescriptor` (`{"type": "public-key", "id": bstr}`).
+ * @param[in,out] dec      Bộ giải mã CBOR đang đứng trước một phần tử Descriptor Map.
+ * @param[out]    out_desc Cấu trúc nhận thông tin con trỏ `id_ptr`, `id_len` và cờ `valid`.
+ * @return uint8_t `CTAP2_OK` nếu cú pháp CBOR hợp lệ, hoặc `CTAP2_ERR_INVALID_CBOR` nếu sai kiểu.
+ */
+static uint8_t ctap2_parse_cred_descriptor(cbor_decoder_t    *dec,
+                                           ctap2_cred_desc_t *out_desc)
+{
+    out_desc->id_ptr = NULL;
+    out_desc->id_len = 0U;
+    out_desc->valid  = false;
+
+    /* pair_count: số cặp key-value bên trong Map của một Credential Descriptor */
+    size_t pair_count = 0U;
+    if (cbor_decode_map_header(dec, &pair_count) != APP_ERR_OK) {
+        return CTAP2_ERR_INVALID_CBOR;
+    }
+
+    bool has_type = false;
+    bool is_pubkey_type = false;
+    bool has_id = false;
+    const uint8_t *raw_id = NULL;
+    size_t raw_id_len = 0U;
+
+    for (size_t i = 0U; i < pair_count; ++i) {
+        /* field_name, field_len: tên trường dạng chuỗi ("type", "id", "transports"...) */
+        const char *field_name = NULL;
+        size_t field_len = 0U;
+        if (cbor_decode_tstr(dec, &field_name, &field_len) != APP_ERR_OK) {
+            return CTAP2_ERR_INVALID_CBOR;
+        }
+
+        if (ctap2_tstr_equals(field_name, field_len, "type")) {
+            const char *type_str = NULL;
+            size_t type_len = 0U;
+            if (cbor_decode_tstr(dec, &type_str, &type_len) != APP_ERR_OK) {
+                return CTAP2_ERR_INVALID_CBOR;
+            }
+            has_type = true;
+            is_pubkey_type = ctap2_tstr_equals(type_str, type_len, "public-key");
+        } else if (ctap2_tstr_equals(field_name, field_len, "id")) {
+            if (cbor_decode_bstr(dec, &raw_id, &raw_id_len) != APP_ERR_OK) {
+                return CTAP2_ERR_INVALID_CBOR;
+            }
+            has_id = true;
+        } else {
+            /* Bỏ qua an toàn các trường mở rộng không dùng như "transports" */
+            if (cbor_skip_value(dec) != APP_ERR_OK) {
+                return CTAP2_ERR_INVALID_CBOR;
+            }
+        }
+    }
+
+    if ((!has_type) || (!has_id)) {
+        return CTAP2_ERR_MISSING_PARAMETER;
+    }
+
+    if (is_pubkey_type && (raw_id_len > 0U) && (raw_id_len <= CRYPTO_CRED_ID_MAX_SIZE)) {
+        out_desc->id_ptr = raw_id;
+        out_desc->id_len = (uint8_t)raw_id_len;
+        out_desc->valid  = true;
+    }
+
+    return CTAP2_OK;
+}
+
+/**
+ * @brief Giải mã danh sách `excludeList` hoặc `allowList` thành mảng các Descriptor tĩnh.
+ * @param[in,out] dec            Bộ giải mã CBOR đang đứng ở Array Header của danh sách.
+ * @param[out]    out_list       Mảng tĩnh tối đa `CTAP2_MAX_CRED_COUNT_IN_LIST` phần tử nhận kết quả.
+ * @param[out]    out_valid_cnt  Số lượng Descriptor hợp lệ đã trích xuất được vào `out_list`.
+ * @return uint8_t `CTAP2_OK` nếu cấu trúc CBOR hợp lệ.
+ */
+static uint8_t ctap2_parse_cred_list(cbor_decoder_t    *dec,
+                                     ctap2_cred_desc_t  out_list[CTAP2_MAX_CRED_COUNT_IN_LIST],
+                                     size_t            *out_valid_cnt)
+{
+    /* list_len: tổng số phần tử trình duyệt gửi trong mảng excludeList / allowList */
+    size_t list_len = 0U;
+    if (cbor_decode_array_header(dec, &list_len) != APP_ERR_OK) {
+        return CTAP2_ERR_INVALID_CBOR;
+    }
+
+    size_t saved_cnt = 0U;
+    for (size_t i = 0U; i < list_len; ++i) {
+        ctap2_cred_desc_t desc;
+        uint8_t st = ctap2_parse_cred_descriptor(dec, &desc);
+        if (st != CTAP2_OK) {
+            return st;
+        }
+        if (desc.valid && (saved_cnt < CTAP2_MAX_CRED_COUNT_IN_LIST)) {
+            out_list[saved_cnt] = desc;
+            saved_cnt += 1U;
+        }
+    }
+
+    *out_valid_cnt = saved_cnt;
+    return CTAP2_OK;
+}
+
 /*--------------------------------------------------------------------
  * HÀM XỬ LÝ LỆNH AUTHENTICATOR GETINFO (0x04)
  *--------------------------------------------------------------------*/
 
 /**
  * @brief Xử lý lệnh `authenticatorGetInfo (0x04)` trả về năng lực của khóa FIDO2.
- * @param[in]  ctx          Con trỏ hằng tới ngữ cảnh CTAP2 (dùng để đọc `ctx->aaguid`).
- * @param[in]  req_len      Độ dài gói yêu cầu (lệnh GetInfo chuẩn chỉ gồm đúng 1 byte mã lệnh).
- * @param[out] resp         Bộ đệm xuất phản hồi (`resp[0]` là status, `resp[1..]` là CBOR Map).
- * @param[out] out_resp_len Tổng số byte phản hồi đã ghi vào `resp`.
- * @return uint8_t Mã trạng thái CTAP2 (`CTAP2_OK` hoặc mã lỗi tương ứng).
  */
 static uint8_t ctap2_cmd_get_info(const ctap2_ctx_t *ctx,
                                   uint16_t           req_len,
@@ -154,6 +461,408 @@ static uint8_t ctap2_cmd_get_info(const ctap2_ctx_t *ctx,
     }
 
     resp[0] = CTAP2_OK;
+    *out_resp_len = (uint16_t)(1U + cbor_encoder_len(&enc));
+    return CTAP2_OK;
+}
+
+/*--------------------------------------------------------------------
+ * HÀM XỬ LÝ LỆNH AUTHENTICATOR MAKECREDENTIAL (0x01)
+ *--------------------------------------------------------------------*/
+
+/**
+ * @brief Giải mã Map con `rp` (Key 2) của lệnh MakeCredential để lấy tên miền `rp.id`.
+ */
+static uint8_t ctap2_parse_rp_entity(cbor_decoder_t *dec,
+                                     const char    **out_rp_id,
+                                     size_t         *out_rp_id_len)
+{
+    /* rp_pairs: số lượng trường bên trong Map rp (ví dụ "id", "name", "icon") */
+    size_t rp_pairs = 0U;
+    if (cbor_decode_map_header(dec, &rp_pairs) != APP_ERR_OK) {
+        return CTAP2_ERR_INVALID_CBOR;
+    }
+
+    bool found_id = false;
+    for (size_t i = 0U; i < rp_pairs; ++i) {
+        const char *k_str = NULL;
+        size_t k_len = 0U;
+        if (cbor_decode_tstr(dec, &k_str, &k_len) != APP_ERR_OK) {
+            return CTAP2_ERR_INVALID_CBOR;
+        }
+
+        if (ctap2_tstr_equals(k_str, k_len, "id")) {
+            if (cbor_decode_tstr(dec, out_rp_id, out_rp_id_len) != APP_ERR_OK) {
+                return CTAP2_ERR_INVALID_CBOR;
+            }
+            if ((*out_rp_id_len == 0U) || (*out_rp_id_len > CRYPTO_RP_ID_MAX_LEN)) {
+                return CTAP2_ERR_INVALID_CBOR;
+            }
+            found_id = true;
+        } else {
+            if (cbor_skip_value(dec) != APP_ERR_OK) {
+                return CTAP2_ERR_INVALID_CBOR;
+            }
+        }
+    }
+
+    return found_id ? CTAP2_OK : CTAP2_ERR_MISSING_PARAMETER;
+}
+
+/**
+ * @brief Giải mã Map con `user` (Key 3) của MakeCredential để lấy `user.id` và `user.name`.
+ */
+static uint8_t ctap2_parse_user_entity(cbor_decoder_t *dec,
+                                       const uint8_t **out_user_id,
+                                       size_t         *out_user_id_len,
+                                       char            out_user_name[CRYPTO_USER_NAME_MAX_LEN])
+{
+    (void)memset(out_user_name, 0, CRYPTO_USER_NAME_MAX_LEN);
+
+    /* user_pairs: số lượng trường bên trong Map user ("id", "name", "displayName"...) */
+    size_t user_pairs = 0U;
+    if (cbor_decode_map_header(dec, &user_pairs) != APP_ERR_OK) {
+        return CTAP2_ERR_INVALID_CBOR;
+    }
+
+    bool found_id = false;
+    for (size_t i = 0U; i < user_pairs; ++i) {
+        const char *k_str = NULL;
+        size_t k_len = 0U;
+        if (cbor_decode_tstr(dec, &k_str, &k_len) != APP_ERR_OK) {
+            return CTAP2_ERR_INVALID_CBOR;
+        }
+
+        if (ctap2_tstr_equals(k_str, k_len, "id")) {
+            if (cbor_decode_bstr(dec, out_user_id, out_user_id_len) != APP_ERR_OK) {
+                return CTAP2_ERR_INVALID_CBOR;
+            }
+            if ((*out_user_id_len == 0U) || (*out_user_id_len > CRYPTO_USER_ID_MAX_LEN)) {
+                return CTAP2_ERR_INVALID_CBOR;
+            }
+            found_id = true;
+        } else if (ctap2_tstr_equals(k_str, k_len, "name")) {
+            /* name_ptr, name_len: chuỗi tên tài khoản (cắt gọn an toàn để chừa 1 byte '\0') */
+            const char *name_ptr = NULL;
+            size_t name_len = 0U;
+            if (cbor_decode_tstr(dec, &name_ptr, &name_len) != APP_ERR_OK) {
+                return CTAP2_ERR_INVALID_CBOR;
+            }
+            size_t copy_len = (name_len >= CRYPTO_USER_NAME_MAX_LEN)
+                              ? (CRYPTO_USER_NAME_MAX_LEN - 1U)
+                              : name_len;
+            if (copy_len > 0U) {
+                (void)memcpy(out_user_name, name_ptr, copy_len);
+            }
+            out_user_name[copy_len] = '\0';
+        } else {
+            if (cbor_skip_value(dec) != APP_ERR_OK) {
+                return CTAP2_ERR_INVALID_CBOR;
+            }
+        }
+    }
+
+    return found_id ? CTAP2_OK : CTAP2_ERR_MISSING_PARAMETER;
+}
+
+/**
+ * @brief Giải mã mảng `pubKeyCredParams` (Key 4) kiểm tra xem trình duyệt có chấp nhận ES256 (-7) không.
+ */
+static uint8_t ctap2_parse_pubkey_params(cbor_decoder_t *dec, bool *out_es256_supported)
+{
+    *out_es256_supported = false;
+
+    /* param_cnt: số phần tử thuật toán trong mảng pubKeyCredParams */
+    size_t param_cnt = 0U;
+    if (cbor_decode_array_header(dec, &param_cnt) != APP_ERR_OK) {
+        return CTAP2_ERR_INVALID_CBOR;
+    }
+
+    for (size_t i = 0U; i < param_cnt; ++i) {
+        size_t map_len = 0U;
+        if (cbor_decode_map_header(dec, &map_len) != APP_ERR_OK) {
+            return CTAP2_ERR_INVALID_CBOR;
+        }
+
+        bool has_type = false;
+        bool is_pubkey = false;
+        bool has_alg = false;
+        bool is_es256 = false;
+
+        for (size_t j = 0U; j < map_len; ++j) {
+            const char *k_str = NULL;
+            size_t k_len = 0U;
+            if (cbor_decode_tstr(dec, &k_str, &k_len) != APP_ERR_OK) {
+                return CTAP2_ERR_INVALID_CBOR;
+            }
+
+            if (ctap2_tstr_equals(k_str, k_len, "type")) {
+                const char *t_str = NULL;
+                size_t t_len = 0U;
+                if (cbor_decode_tstr(dec, &t_str, &t_len) != APP_ERR_OK) {
+                    return CTAP2_ERR_INVALID_CBOR;
+                }
+                has_type = true;
+                is_pubkey = ctap2_tstr_equals(t_str, t_len, "public-key");
+            } else if (ctap2_tstr_equals(k_str, k_len, "alg")) {
+                /* mt: kiểm tra Major Type của alg vì trình duyệt có thể gửi số âm (-7) hoặc số dương */
+                uint8_t mt = 0U;
+                if (cbor_peek_major_type(dec, &mt) != APP_ERR_OK) {
+                    return CTAP2_ERR_INVALID_CBOR;
+                }
+                if (mt == CBOR_MT_NINT) {
+                    int64_t alg_val = 0LL;
+                    if (cbor_decode_nint(dec, &alg_val) != APP_ERR_OK) {
+                        return CTAP2_ERR_INVALID_CBOR;
+                    }
+                    has_alg = true;
+                    is_es256 = (alg_val == CTAP2_COSE_ALG_ES256);
+                } else if (mt == CBOR_MT_UINT) {
+                    uint64_t alg_u = 0ULL;
+                    if (cbor_decode_uint(dec, &alg_u) != APP_ERR_OK) {
+                        return CTAP2_ERR_INVALID_CBOR;
+                    }
+                    (void)alg_u;
+                    has_alg = true;
+                } else {
+                    return CTAP2_ERR_INVALID_CBOR;
+                }
+            } else {
+                if (cbor_skip_value(dec) != APP_ERR_OK) {
+                    return CTAP2_ERR_INVALID_CBOR;
+                }
+            }
+        }
+
+        if ((!has_type) || (!has_alg)) {
+            return CTAP2_ERR_MISSING_PARAMETER;
+        }
+        if (is_pubkey && is_es256) {
+            *out_es256_supported = true;
+        }
+    }
+
+    return CTAP2_OK;
+}
+
+/**
+ * @brief Xử lý lệnh `authenticatorMakeCredential (0x01)` tạo cặp khóa Passkey mới.
+ */
+static uint8_t ctap2_cmd_make_credential(ctap2_ctx_t   *ctx,
+                                         const uint8_t *cbor_buf,
+                                         size_t         cbor_len,
+                                         uint8_t       *resp,
+                                         uint16_t      *out_resp_len,
+                                         bool          *out_need_up)
+{
+    if (cbor_len == 0U) {
+        return CTAP2_ERR_MISSING_PARAMETER;
+    }
+
+    /* dec: bộ giải mã đọc Map tham số của lệnh MakeCredential */
+    cbor_decoder_t dec;
+    size_t map_pairs = 0U;
+    if ((cbor_decoder_init(&dec, cbor_buf, cbor_len) != APP_ERR_OK) ||
+        (cbor_decode_map_header(&dec, &map_pairs) != APP_ERR_OK)) {
+        return CTAP2_ERR_INVALID_CBOR;
+    }
+
+    /* Các biến thu thập tham số giải mã từ gói yêu cầu của trình duyệt */
+    const uint8_t *client_data_hash = NULL;
+    size_t client_hash_len = 0U;
+    const char *rp_id_str = NULL;
+    size_t rp_id_len = 0U;
+    const uint8_t *user_id_ptr = NULL;
+    size_t user_id_len = 0U;
+    char user_name_buf[CRYPTO_USER_NAME_MAX_LEN];
+    (void)memset(user_name_buf, 0, sizeof(user_name_buf));
+
+    /* Cờ đánh dấu sự hiện diện của 4 tham số bắt buộc (1, 2, 3, 4) */
+    bool has_client_hash = false;
+    bool has_rp = false;
+    bool has_user = false;
+    bool has_pubkey_params = false;
+    bool es256_supported = false;
+    bool resident_key = false;
+
+    /* exclude_list, exclude_cnt: mảng lưu các Credential ID cần kiểm tra trùng lặp */
+    ctap2_cred_desc_t exclude_list[CTAP2_MAX_CRED_COUNT_IN_LIST];
+    size_t exclude_cnt = 0U;
+
+    for (size_t i = 0U; i < map_pairs; ++i) {
+        uint64_t key = 0ULL;
+        if (cbor_decode_uint(&dec, &key) != APP_ERR_OK) {
+            return CTAP2_ERR_INVALID_CBOR;
+        }
+
+        uint8_t st = CTAP2_OK;
+        switch (key) {
+            case CTAP2_MC_REQ_CLIENT_DATA_HASH:
+                if (cbor_decode_bstr(&dec, &client_data_hash, &client_hash_len) != APP_ERR_OK) {
+                    return CTAP2_ERR_INVALID_CBOR;
+                }
+                if (client_hash_len != CRYPTO_SHA256_DIGEST_SIZE) {
+                    return CTAP2_ERR_INVALID_CBOR;
+                }
+                has_client_hash = true;
+                break;
+
+            case CTAP2_MC_REQ_RP:
+                st = ctap2_parse_rp_entity(&dec, &rp_id_str, &rp_id_len);
+                if (st != CTAP2_OK) {
+                    return st;
+                }
+                has_rp = true;
+                break;
+
+            case CTAP2_MC_REQ_USER:
+                st = ctap2_parse_user_entity(&dec, &user_id_ptr, &user_id_len, user_name_buf);
+                if (st != CTAP2_OK) {
+                    return st;
+                }
+                has_user = true;
+                break;
+
+            case CTAP2_MC_REQ_PUBKEY_PARAMS:
+                st = ctap2_parse_pubkey_params(&dec, &es256_supported);
+                if (st != CTAP2_OK) {
+                    return st;
+                }
+                has_pubkey_params = true;
+                break;
+
+            case CTAP2_MC_REQ_EXCLUDE_LIST:
+                st = ctap2_parse_cred_list(&dec, exclude_list, &exclude_cnt);
+                if (st != CTAP2_OK) {
+                    return st;
+                }
+                break;
+
+            case CTAP2_MC_REQ_OPTIONS: {
+                /* opt_pairs: số tùy chọn bên trong Map options ("rk", "uv", "up"...) */
+                size_t opt_pairs = 0U;
+                if (cbor_decode_map_header(&dec, &opt_pairs) != APP_ERR_OK) {
+                    return CTAP2_ERR_INVALID_CBOR;
+                }
+                for (size_t j = 0U; j < opt_pairs; ++j) {
+                    const char *opt_key = NULL;
+                    size_t opt_len = 0U;
+                    bool opt_val = false;
+                    if ((cbor_decode_tstr(&dec, &opt_key, &opt_len) != APP_ERR_OK) ||
+                        (cbor_decode_bool(&dec, &opt_val) != APP_ERR_OK)) {
+                        return CTAP2_ERR_INVALID_CBOR;
+                    }
+                    if (ctap2_tstr_equals(opt_key, opt_len, "rk")) {
+                        resident_key = opt_val;
+                    } else if (ctap2_tstr_equals(opt_key, opt_len, "uv")) {
+                        if (opt_val) {
+                            return CTAP2_ERR_UNSUPPORTED_OPTION;
+                        }
+                    } else if (ctap2_tstr_equals(opt_key, opt_len, "up")) {
+                        return CTAP2_ERR_INVALID_OPTION;
+                    } else {
+                        if (opt_val) {
+                            return CTAP2_ERR_UNSUPPORTED_OPTION;
+                        }
+                    }
+                }
+                break;
+            }
+
+            default:
+                /* Bỏ qua các trường mở rộng không dùng (extensions, pinAuth...) */
+                if (cbor_skip_value(&dec) != APP_ERR_OK) {
+                    return CTAP2_ERR_INVALID_CBOR;
+                }
+                break;
+        }
+    }
+
+    (void)client_data_hash;
+
+    if ((!has_client_hash) || (!has_rp) || (!has_user) || (!has_pubkey_params)) {
+        return CTAP2_ERR_MISSING_PARAMETER;
+    }
+
+    if (!es256_supported) {
+        return CTAP2_ERR_UNSUPPORTED_ALGORITHM;
+    }
+
+    /* rp_id_hash: mảng 32 bytes kết quả băm SHA-256 của chuỗi tên miền rp.id */
+    uint8_t rp_id_hash[CRYPTO_SHA256_DIGEST_SIZE];
+    if (ctx->crypto->sha256((const uint8_t *)rp_id_str, rp_id_len, rp_id_hash) != APP_ERR_OK) {
+        return CTAP2_ERR_OTHER;
+    }
+
+    /*
+     * Kiểm tra danh sách excludeList:
+     * Theo đặc tả bảo mật FIDO2, nếu khóa đã tồn tại trong excludeList, BẮT BUỘC vẫn bật
+     * `*out_need_up = true` để chờ người dùng chạm nút rồi mới trả lỗi `0x19` (chống dò lén danh tính).
+     */
+    for (size_t i = 0U; i < exclude_cnt; ++i) {
+        crypto_credential_record_t existing_rec;
+        app_err_t find_err = ctx->crypto->find_credential(rp_id_hash,
+                                                          exclude_list[i].id_ptr,
+                                                          exclude_list[i].id_len,
+                                                          0U,
+                                                          NULL,
+                                                          &existing_rec);
+        if (find_err == APP_ERR_OK) {
+            *out_need_up = true;
+            return CTAP2_ERR_CREDENTIAL_EXCLUDED;
+        }
+    }
+
+    /* new_record: bản ghi nhận cặp khóa ECC P-256 và Credential ID vừa sinh từ tầng mật mã */
+    crypto_credential_record_t new_record;
+    app_err_t gen_err = ctx->crypto->generate_credential(rp_id_hash,
+                                                         user_id_ptr,
+                                                         (uint8_t)user_id_len,
+                                                         user_name_buf,
+                                                         resident_key,
+                                                         &new_record);
+    if (gen_err == APP_ERR_OVERFLOW) {
+        return CTAP2_ERR_KEY_STORE_FULL;
+    }
+    if (gen_err != APP_ERR_OK) {
+        return CTAP2_ERR_OTHER;
+    }
+
+    /* sign_count: giá trị bộ đếm chữ ký mới tăng đơn điệu */
+    uint32_t sign_count = 0U;
+    if (ctx->crypto->next_sign_count(&sign_count) != APP_ERR_OK) {
+        return CTAP2_ERR_OTHER;
+    }
+
+    /* auth_data, auth_data_len: mảng nhị phân authenticatorData chứa cờ AT | UP (0x41) và COSE_Key */
+    uint8_t auth_data[CTAP2_AUTHDATA_MAX_SIZE];
+    size_t auth_data_len = 0U;
+    uint8_t auth_flags = (uint8_t)(CTAP2_AUTH_FLAG_AT | CTAP2_AUTH_FLAG_UP);
+    if (ctap2_build_auth_data(ctx,
+                              rp_id_hash,
+                              auth_flags,
+                              sign_count,
+                              &new_record,
+                              auth_data,
+                              sizeof(auth_data),
+                              &auth_data_len) != APP_ERR_OK) {
+        return CTAP2_ERR_OTHER;
+    }
+
+    /* Đóng gói Map phản hồi MakeCredential: { 1: "none", 2: authData, 3: {} } */
+    cbor_encoder_t enc;
+    if ((cbor_encoder_init(&enc, &resp[1], (size_t)CTAP2_MAX_MSG_SIZE - 1U) != APP_ERR_OK) ||
+        (cbor_encode_map_header(&enc, CTAP2_MC_RESP_MAP_COUNT) != APP_ERR_OK) ||
+        (cbor_encode_uint(&enc, CTAP2_MC_RESP_FMT) != APP_ERR_OK) ||
+        (cbor_encode_tstr(&enc, "none") != APP_ERR_OK) ||
+        (cbor_encode_uint(&enc, CTAP2_MC_RESP_AUTH_DATA) != APP_ERR_OK) ||
+        (cbor_encode_bstr(&enc, auth_data, auth_data_len) != APP_ERR_OK) ||
+        (cbor_encode_uint(&enc, CTAP2_MC_RESP_ATT_STMT) != APP_ERR_OK) ||
+        (cbor_encode_map_header(&enc, 0U) != APP_ERR_OK)) {
+        return CTAP2_ERR_OTHER;
+    }
+
+    *out_need_up  = true;
+    resp[0]       = CTAP2_OK;
     *out_resp_len = (uint16_t)(1U + cbor_encoder_len(&enc));
     return CTAP2_OK;
 }
@@ -277,7 +986,22 @@ app_err_t ctap2_handle_cbor(ctap2_ctx_t   *ctx,
     /* status: mã kết quả thực thi CTAP2 sẽ ghi vào resp[0] */
     uint8_t status = CTAP2_ERR_INVALID_COMMAND;
 
+    /* Theo đặc tả CTAP2, mọi lệnh mới ngoài GetNextAssertion đều xóa phiên cache assertion cũ */
+    if (cmd_byte != CTAP2_CMD_GET_NEXT_ASSERTION) {
+        ctx->assertion_total    = 0U;
+        ctx->assertion_next_idx = 0U;
+    }
+
     switch (cmd_byte) {
+        case CTAP2_CMD_MAKE_CREDENTIAL:
+            status = ctap2_cmd_make_credential(ctx,
+                                               &req[1],
+                                               (size_t)req_len - 1U,
+                                               resp,
+                                               out_resp_len,
+                                               out_need_up);
+            break;
+
         case CTAP2_CMD_GET_INFO:
             status = ctap2_cmd_get_info(ctx, req_len, resp, out_resp_len);
             break;
