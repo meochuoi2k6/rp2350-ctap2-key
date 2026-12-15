@@ -54,6 +54,7 @@ void usb_cdc_print(const char *str);
 /**
  * @brief In chuỗi có định dạng (giống `printf`) ra cổng USB CDC Serial ảo, có chống tràn bộ đệm.
  * @param[in] fmt Chuỗi định dạng chuẩn `printf` (kiểm tra biên dịch bởi cờ `-Wformat=2`).
+ * @param[in] ... Danh sách đối số biến thiên tương ứng với chuỗi định dạng `fmt`.
  */
 void usb_cdc_printf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 

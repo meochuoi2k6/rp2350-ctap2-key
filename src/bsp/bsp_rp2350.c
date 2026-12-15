@@ -47,6 +47,7 @@ static bool s_led_state = false;
 /**
  * @brief Đọc trạng thái nút BOOTSEL từ SRAM trên vi điều khiển RP2350 / RP2040.
  *
+ * @return bool `true` nếu nút BOOTSEL đang được nhấn (mức LOW trên QSPI_CSn), `false` nếu nhả.
  * @note Hàm này được đánh dấu `__no_inline_not_in_flash_func` để trình biên dịch và linker
  *       đặt toàn bộ thân hàm vào vùng bộ nhớ SRAM (`.time_critical`), đảm bảo CPU không
  *       truy cập QSPI Flash (RP2350 Datasheet §4.4 Fig. 16 tr. 315) trong suốt quá trình
@@ -120,6 +121,8 @@ bool __no_inline_not_in_flash_func(bsp_rp2350_read_bootsel_ram)(void)
 
 /**
  * @brief Khởi tạo GPIO cho đèn Status LED (GPIO 25) và nút nhấn phụ (GPIO 14).
+ *
+ * @return app_err_t `APP_ERR_OK` sau khi hoàn tất cấu hình GPIO.
  */
 static app_err_t bsp_rp2350_init(void)
 {
@@ -142,6 +145,8 @@ static app_err_t bsp_rp2350_init(void)
 
 /**
  * @brief Lấy thời gian hệ thống hiện tại tính bằng mili-giây (ms).
+ *
+ * @return uint32_t Số mili-giây trôi qua kể từ lúc khởi động chip.
  */
 static uint32_t bsp_rp2350_get_time_ms(void)
 {
@@ -150,6 +155,8 @@ static uint32_t bsp_rp2350_get_time_ms(void)
 
 /**
  * @brief Lấy thời gian hệ thống hiện tại tính bằng micro-giây (us).
+ *
+ * @return uint64_t Số micro-giây trôi qua kể từ lúc khởi động chip.
  */
 static uint64_t bsp_rp2350_get_time_us(void)
 {
@@ -158,6 +165,8 @@ static uint64_t bsp_rp2350_get_time_us(void)
 
 /**
  * @brief Bật hoặc tắt đèn Status LED trên GPIO 25.
+ *
+ * @param[in] on `true` để bật sáng LED, `false` để tắt LED.
  */
 static void bsp_rp2350_led_set(bool on)
 {
@@ -176,6 +185,8 @@ static void bsp_rp2350_led_toggle(void)
 
 /**
  * @brief Đọc trạng thái nút nhấn User Presence (kết hợp nút BOOTSEL hoặc nút phụ GPIO 14).
+ *
+ * @return bool `true` nếu người dùng đang nhấn một trong hai nút, `false` nếu không nhấn.
  */
 static bool bsp_rp2350_button_read_raw(void)
 {
@@ -196,6 +207,11 @@ static const board_bsp_if_t s_bsp_rp2350_if = {
     .button_read_raw = bsp_rp2350_button_read_raw
 };
 
+/**
+ * @brief Lấy con trỏ tới bảng giao diện trừu tượng BSP cho bo mạch RP2350 Pico 2.
+ *
+ * @return const board_bsp_if_t* Con trỏ tới struct hằng `s_bsp_rp2350_if`.
+ */
 const board_bsp_if_t *bsp_rp2350_get_interface(void)
 {
     return &s_bsp_rp2350_if;

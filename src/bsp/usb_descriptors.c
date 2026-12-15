@@ -82,6 +82,12 @@ static const uint8_t s_desc_hid_report_fido[] = {
     0xC0U                /* End Collection                                                     */
 };
 
+/**
+ * @brief Callback TinyUSB trả về HID Report Descriptor cho giao diện FIDO2.
+ *
+ * @param[in] instance Chỉ số HID interface instance (không dùng, luôn là `0U`).
+ * @return uint8_t const* Con trỏ tới mảng hằng `s_desc_hid_report_fido` (34 bytes).
+ */
 uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance)
 {
     (void)instance; /* Chỉ có 1 HID instance duy nhất (instance 0) */
@@ -114,6 +120,11 @@ static const tusb_desc_device_t s_desc_device = {
     .bNumConfigurations = 0x01U
 };
 
+/**
+ * @brief Callback TinyUSB trả về USB Device Descriptor (18 bytes) khi Host enumerate.
+ *
+ * @return uint8_t const* Con trỏ tới cấu trúc hằng `s_desc_device`.
+ */
 uint8_t const *tud_descriptor_device_cb(void)
 {
     /* MISRA-C:2012 Deviation: Rule 11.3 - TinyUSB yêu cầu trả về con trỏ byte tới struct Descriptor tĩnh */
@@ -141,6 +152,12 @@ static const uint8_t s_desc_configuration[] = {
                        8U, EPNUM_CDC_OUT, EPNUM_CDC_IN, CFG_TUD_CDC_EP_BUFSIZE)
 };
 
+/**
+ * @brief Callback TinyUSB trả về USB Configuration Descriptor gộp HID + CDC (107 bytes).
+ *
+ * @param[in] index Chỉ số cấu hình USB (không dùng, thiết bị chỉ có 1 configuration).
+ * @return uint8_t const* Con trỏ tới mảng hằng `s_desc_configuration`.
+ */
 uint8_t const *tud_descriptor_configuration_cb(uint8_t index)
 {
     (void)index; /* Chỉ có 1 Configuration duy nhất (index 0) */
@@ -163,6 +180,13 @@ static const char *const s_string_desc_arr[] = {
 /* Bộ đệm tĩnh UTF-16LE trả về cho Host (1 phần tử header + tối đa 31 ký tự) */
 static uint16_t s_desc_str[33];
 
+/**
+ * @brief Callback TinyUSB trả về USB String Descriptor mã hóa UTF-16LE theo chỉ số chuỗi.
+ *
+ * @param[in] index  Chỉ số chuỗi cần đọc (`0`: LangID, `1`: Manufacturer, `2`: Product, `3`: OTP Serial, `4..5`: Interface names).
+ * @param[in] langid Mã ngôn ngữ USB Host yêu cầu (không dùng, mặc định English US `0x0409`).
+ * @return uint16_t const* Con trỏ tới bộ đệm tĩnh `s_desc_str` (UTF-16LE), hoặc `NULL` nếu `index` ngoài phạm vi.
+ */
 uint16_t const *tud_descriptor_string_cb(uint8_t index, uint16_t langid)
 {
     (void)langid;

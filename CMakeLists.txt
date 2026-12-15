@@ -31,6 +31,14 @@ set(APP_SOURCES
     src/bsp/bsp_rp2350.c
     src/bsp/usb_descriptors.c
     src/bsp/usb_composite.c
+    src/bsp/crypto_hal_impl.c
+    src/driver/bus/i2c_bus_rp2350.c
+    src/driver/device/ssd1306.c
+    src/driver/device/atecc608.c
+    src/module/ui_manager/ui_manager.c
+    src/module/ctaphid/ctaphid.c
+    src/module/ctap2/cbor_codec.c
+    src/module/ctap2/ctap2.c
 )
 
 add_executable(${PROJECT_NAME} ${APP_SOURCES})
@@ -38,16 +46,31 @@ add_executable(${PROJECT_NAME} ${APP_SOURCES})
 target_include_directories(${PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/src/interface
     ${CMAKE_CURRENT_LIST_DIR}/src/bsp
+    ${CMAKE_CURRENT_LIST_DIR}/src/driver/bus
+    ${CMAKE_CURRENT_LIST_DIR}/src/driver/device
+    ${CMAKE_CURRENT_LIST_DIR}/src/module/ui_manager
+    ${CMAKE_CURRENT_LIST_DIR}/src/module/ctaphid
+    ${CMAKE_CURRENT_LIST_DIR}/src/module/ctap2
+)
+
+# Tăng kích thước Stack lên 16 KB (mặc định SDK là 2 KB) để đủ chỗ cho CTAP2 + mbedTLS ECDSA P-256
+target_compile_definitions(${PROJECT_NAME} PRIVATE
+    PICO_STACK_SIZE=0x4000
 )
 
 target_link_libraries(${PROJECT_NAME} PRIVATE
     pico_stdlib
     pico_unique_id
+    pico_sha256
+    pico_rand
+    pico_flash
+    pico_mbedtls
     hardware_gpio
     hardware_sync
     hardware_i2c
     tinyusb_device
     tinyusb_board
+
 )
 
 # ==============================================================================

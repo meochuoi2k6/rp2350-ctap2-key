@@ -130,6 +130,7 @@ void tud_umount_cb(void)
 
 /**
  * @brief Callback được TinyUSB gọi khi Host đưa bus USB vào trạng thái ngủ tiết kiệm điện (Suspend).
+ * @param[in] remote_wakeup_en Host có cho phép Remote Wakeup hay không (không dùng).
  */
 void tud_suspend_cb(bool remote_wakeup_en)
 {
@@ -147,6 +148,12 @@ void tud_resume_cb(void)
 
 /**
  * @brief Callback xử lý yêu cầu Control `GET_REPORT` trên Endpoint 0.
+ * @param[in]  instance    Chỉ số HID interface (không dùng).
+ * @param[in]  report_id   Mã Report ID yêu cầu (không dùng).
+ * @param[in]  report_type Loại báo cáo HID Input/Output/Feature (không dùng).
+ * @param[out] buffer      Bộ đệm nhận dữ liệu trả về Host (không dùng).
+ * @param[in]  reqlen      Số byte Host yêu cầu đọc (không dùng).
+ * @return uint16_t Luôn trả `0U` để STALL hợp lệ.
  * @note Giao thức CTAPHID FIDO2 chỉ trao đổi qua Interrupt Endpoint (OUT/IN) nên trả `0U` để STALL hợp lệ.
  */
 uint16_t tud_hid_get_report_cb(uint8_t           instance,
@@ -165,6 +172,11 @@ uint16_t tud_hid_get_report_cb(uint8_t           instance,
 
 /**
  * @brief Callback nhận gói 64-byte OUT từ Host (`EP 0x01`) theo nguyên tắc **Fast In, Fast Out**.
+ * @param[in] instance    Chỉ số HID interface (không dùng).
+ * @param[in] report_id   Mã Report ID đi kèm gói tin (không dùng).
+ * @param[in] report_type Loại báo cáo HID (không dùng).
+ * @param[in] buffer      Con trỏ chỉ đọc tới dữ liệu Host gửi xuống Endpoint OUT.
+ * @param[in] bufsize     Kích thước dữ liệu thực tế nhận được (bytes).
  * @note Tuyệt đối không giải mã giao thức hay in log bên trong hàm này; chỉ đệm 0x00 phần dư,
  *       chặn tràn chiều dài theo `MISRA-C Rule 18.1` rồi nạp ngay vào `s_hid_rx_queue`.
  */
@@ -196,6 +208,9 @@ void tud_hid_set_report_cb(uint8_t           instance,
 
 /**
  * @brief Callback được TinyUSB gọi ngay khi một gói HID IN (`EP 0x81`) vừa truyền xong lên Host.
+ * @param[in] instance Chỉ số HID interface (không dùng).
+ * @param[in] report   Con trỏ tới gói báo cáo vừa gửi xong (không dùng).
+ * @param[in] len      Số byte đã truyền thành công (không dùng).
  * @note Tự động kích hoạt bơm gói tiếp theo trong hàng đợi phát `s_hid_tx_queue`.
  */
 void tud_hid_report_complete_cb(uint8_t        instance,
@@ -350,6 +365,7 @@ void usb_cdc_print(const char *str)
 /**
  * @brief In chuỗi định dạng (printf-style) ra cổng USB CDC Serial bằng bộ đệm tĩnh an toàn.
  * @param[in] fmt Chuỗi định dạng chuẩn `printf`.
+ * @param[in] ... Danh sách đối số biến thiên tương ứng với chuỗi định dạng `fmt`.
  */
 void usb_cdc_printf(const char *fmt, ...)
 {

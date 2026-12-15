@@ -20,11 +20,11 @@
 | `src/bsp/tusb_config.h` | USB Config | Đã hoàn thành | Cấu hình tĩnh TinyUSB Device (`CFG_TUD_HID = 1U`, `CFG_TUD_CDC = 1U`, không cấp phát động) |
 | `src/bsp/usb_descriptors.c` | USB Descriptors | Đã hoàn thành | Descriptor Composite (`IAD 0xEF/0x02/0x01`), Report Descriptor 34B FIDO2 (`0xF1D0`), Serial OTP ID (`UTF-16LE`) |
 | `src/bsp/usb_composite.h/.c` | USB BSP Driver | Đã hoàn thành | Hàng đợi vòng tĩnh `16 × 64B`, callback `HID`/`CDC`, cơ chế Fast-Path + Auto-Pump TX Queue, `vsnprintf` giới hạn biên |
-| `src/bsp/crypto_hal_impl.c` | Crypto HAL | Kế hoạch Phase 1B/2B | Lớp điều phối mật mã: `RP2350` HW TRNG/SHA-256 + `mbedTLS` (Baseline) hoặc `ATECC608B` (Phase 2) |
-| `src/driver/bus/i2c_bus_rp2350.h/.c` | Bus Driver | Kế hoạch Phase 2A | Đóng gói `I2C0` (`GPIO 4/5`, `400 kHz`) dùng timeout cứng, tạo xung `Wake` và cơ chế phục hồi bus `9-clock SCL` |
-| `src/driver/device/atecc608_reg.h` | Register Map | Kế hoạch Phase 2B | Địa chỉ `0x60U`, Word Address (`0x00..0x03`), danh sách Opcode và hằng số thời gian thực thi từ datasheet |
-| `src/driver/device/atecc608.h/.c` | Device Driver | Kế hoạch Phase 2B | Driver `ATECC608B` bất đồng bộ (Non-blocking FSM), `CRC-16 (0x8005)`, Hybrid Key Wrapping & Monotonic Counter |
-| `src/app/main.c` | Application | Tích hợp liên tục | Superloop điều phối non-blocking: `usb_composite_task`, `ui_manager_task`, `ctaphid_process_task`, OLED & CLI |
+| `src/bsp/crypto_hal_impl.h/.c` | Crypto HAL | Hoàn thành Phase 1B | Lớp điều phối mật mã: `RP2350` HW TRNG/SHA-256 + `mbedTLS` + QSPI Flash (Baseline); sẵn sàng mở rộng `ATECC608B` (Phase 2) |
+| `src/driver/bus/i2c_bus_rp2350.h/.c` | Bus Driver | Đã hoàn thành | Đóng gói `I2C0` (`GPIO 4/5`, `400 kHz`) dùng timeout cứng, tạo xung `Wake >= 60 us` và cơ chế phục hồi bus `9-clock SCL + STOP` |
+| `src/driver/device/atecc608_reg.h` | Register Map | Đã hoàn thành | Địa chỉ `0x60U`, Word Address (`0x00..0x03`), danh sách Opcode và hằng số thời gian thực thi từ datasheet |
+| `src/driver/device/atecc608.h/.c` | Device Driver | Đã hoàn thành | Driver `ATECC608B` có `yield_cb` giữ USB sống, `CRC-16 (0x8005)`, Info/Config/Random/Counter/GenKey/Sign |
+| `src/app/main.c` | Application | Đã hoàn thành | Superloop điều phối non-blocking: USB HID+CDC, Adapter 2 pha CTAP2, OLED Live UI & Demo CLI (`i2c_scan`, `se_*`) |
 
 ---
 
@@ -141,11 +141,11 @@ typedef struct {
 | **Phase 1A** | Thiết lập `CMakeLists.txt`, BSP `BOOTSEL` SRAM (`RP2350`), `tusb_config.h`, `usb_descriptors.c` | `[x]` | Hoàn thành nền tảng `STEP_1_3A` |
 | **Phase 1A** | Hoàn thiện `usb_composite.h/.c` (Ring Buffer, HID/CDC non-blocking; phần ghép `main.c` dời sang Mốc 1) | `[x]` | Cần để tích hợp `WP-02` |
 | **Phase 1A** | Chốt và đẩy `src/interface/crypto_if.h` + `src/interface/bus_i2c_if.h` lên nhánh `main` | `[x]` | Mở khóa song song cho `WP-03`, `WP-04` |
-| **Mốc 1** | Ghép `WP-01` + `WP-02` (`ctaphid`, `ui_manager`): kiểm thử `INIT`, `PING`, `WINK`, `KEEPALIVE` trên `Pico 2` | `[ ]` | Sau khi `WP-02` đạt 100% Host Test |
-| **Phase 1B** | Cài đặt `src/bsp/crypto_hal_impl.c` (nhánh Baseline: HW TRNG/SHA-256 + `mbedTLS` + Flash sector) | `[ ]` | Cần để tích hợp `WP-03` |
-| **Mốc 2** | Ghép `WP-01` + `WP-02` + `WP-03` (`cbor_codec`, `ctap2`): chạy thử Passkey trên `webauthn.io` | `[ ]` | Sau khi `WP-03` đạt 100% Host Test |
-| **Phase 2A** | Cài đặt `src/driver/bus/i2c_bus_rp2350.h/.c` và tích hợp `WP-04` (`OLED SSD1306`) trên phần cứng thật | `[ ]` | Sau khi `WP-04` đạt 100% Host Test |
-| **Phase 2B** | Cài đặt `src/driver/device/atecc608_reg.h` & `atecc608.h/.c`; chuyển `crypto_hal_impl.c` sang SE thật + CLI | `[ ]` | Hoàn thiện toàn hệ thống |
+| **Mốc 1** | Ghép `WP-01` + `WP-02` (`ctaphid`, `ui_manager`): kiểm thử `INIT`, `PING`, `WINK`, `KEEPALIVE` trên `Pico 2` | `[x]` | Đã ghép `ctaphid` (`7/7 PASS`) & `ui_manager` (`8/8 PASS`) vào `main.c` |
+| **Phase 1B** | Cài đặt `src/bsp/mbedtls_config.h` & `src/bsp/crypto_hal_impl.h/.c` (nhánh Baseline: HW TRNG/SHA-256 + `mbedTLS` + 2 sector Flash) | `[x]` | Đã hoàn thành 100%, 0 warnings under `-Werror` |
+| **Mốc 2** | Ghép `WP-01` + `WP-02` + `WP-03` (`cbor_codec`, `ctap2`): chạy thử Passkey trên `webauthn.io` | `[x]` | Đã ghép `ctap2` (`9/9 PASS`) + Adapter 2 pha trong `main.c`; build `.uf2` sẵn sàng nạp test mạch thật |
+| **Phase 2A** | Cài đặt `src/driver/bus/i2c_bus_rp2350.h/.c` và tích hợp `WP-04` (`OLED SSD1306`) vào `main.c` | `[x]` | Đã hoàn thành 0 warnings under `-Werror`; sẵn sàng test phần cứng OLED |
+| **Phase 2B** | Cài đặt `src/driver/device/atecc608_reg.h` & `atecc608.h/.c`; nối Auto-Fallback vào `crypto_hal_impl.c` + CLI | `[x]` | Đã verify CRC-16 `{0x04,0x11}->{0x33,0x43}` và build `.uf2` 190 KB sạch 100% |
 
 ---
 

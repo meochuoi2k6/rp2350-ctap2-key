@@ -14,15 +14,15 @@
 ---
 
 ## 2. Trạng thái Hiện tại (Current Status)
-- **Giai đoạn hiện tại:** `Hoàn thành Bước 1.3 (USB Composite: usb_transport_if.h, tusb_config.h, usb_descriptors.c, usb_composite.h/.c — chưa nối main.c để tập trung hoàn thiện các file hợp đồng & driver)`
-- **Trạng thái Build & Kiểm thử:** `STEP_1_3_PASSED_OK` (`build/rp2350_ctap2_key.uf2`, 15 KB, 0 warnings / 0 errors với bộ cờ `MISRA-C:2012 -Werror` trên toàn bộ `APP_SOURCES` gồm `usb_composite.c`).
+- **Giai đoạn hiện tại:** `Đã hoàn thành toàn bộ Phase 1 + Phase 2 và kiểm thử thành công trên phần cứng thật (Pico 2 + ATECC608B + OLED SSD1306 + webauthn.io + discord.com); chuẩn bị bảo vệ 16/12`
+- **Trạng thái Build & Kiểm thử:** `HW_VERIFIED_OK` (`build/rp2350_ctap2_key.elf` `.text=96.648B / .bss=28.028B`, `.uf2=190 KB`, Stack `16 KB`; Host Unit Tests: `ui_manager 8/8`, `ctaphid 7/7`, `cbor_ctap2 9/9`, `atecc608_crc16 {0x04,0x11}->{0x33,0x43}`; Phần cứng thật: `lsusb 2e8a:4025`, `i2c_scan 0x3C & 0x60`, `se_info Rev 00 00 60 02 / Serial 01 23 5A 13 AE BA 24 9A EE`, `webauthn.io` & `discord.com` PASS; 0 warnings / 0 errors `-Werror`).
 - **Cấu hình Cờ CMake mặc định:**
   - `PICO_BOARD = pico2` (`PICO_PLATFORM = rp2350-arm-s`)
-  - `USE_HARDWARE_SE = ON` (Tự động quét I2C `0x60`; nếu chưa cắm `ATECC608B` thì tự động fallback sang `RP2350` HW SHA-256/TRNG + `mbedTLS`)
+  - `USE_HARDWARE_SE = ON` (Tự động quét I2C `0x60`; nếu chưa cắm `ATECC608B` hoặc chip chưa Lock OTP thì tự động fallback sang `RP2350` HW SHA-256/TRNG + `mbedTLS`)
   - `USE_CUSTOM_ATECC_DRIVER = ON`
   - `USE_CUSTOM_OLED_DRIVER = ON`
 - **Bước tiếp theo cần làm ngay (`Next Step`):**
-  - Chốt 2 file hợp đồng còn lại trong `src/interface/` (`bus_i2c_if.h` cho `WP-04` Quân & `atecc608`, `crypto_if.h` cho `WP-03` Tuyên & `crypto_hal_impl`), sau đó chuyển sang viết `src/driver/bus/i2c_bus_rp2350.h/.c`, `src/bsp/crypto_hal_impl.c` và `src/driver/device/atecc608*` (ghép nối `main.c` ở giai đoạn tích hợp).
+  - Chèn nốt `Hình 6.1` (mạch thật + OLED) & `Hình 6.3` (`webauthn.io` / `discord.com`) vào báo cáo Word, dựng slide bảo vệ 4 người cho ngày `16/12/2026`.
 
 ---
 
@@ -42,30 +42,30 @@
 - [x] **Bước 1.1:** Tạo `CMakeLists.txt` (kèm `pico_sdk_import.cmake`) cho `RP2350 (pico2)` với cờ `MISRA-C:2012` và `src/app/main.c` nháy LED `GPIO 25` non-blocking.
 - [x] **Bước 1.2:** Xây dựng tầng hợp đồng `src/interface/` (`app_error.h`, `board_bsp_if.h`) và `src/bsp/bsp_rp2350.c/.h` (đọc nút `BOOTSEL` từ SRAM + `GPIO 14` Pull-up theo erratum `RP2350-E9`), tích hợp vào `src/app/main.c`.
 - [x] **Bước 1.3:** Cấu hình `src/interface/usb_transport_if.h`, `src/bsp/tusb_config.h`, `src/bsp/usb_descriptors.c`, `src/bsp/usb_composite.c/.h` (Composite: `HID FIDO2 0xF1D0` 64-byte IN/OUT + `CDC Serial` debug). *(Chưa gọi từ `main.c`, ghép ở chặng tích hợp)*
-- [ ] **Bước 1.4:** Cài đặt `src/module/ui_manager/ui_manager.c/.h` (lọc dội phím 20ms, nháy LED non-blocking) và `src/module/ctaphid/ctaphid.c/.h` (ghép/phân mảnh gói 64 bytes: `INIT`, `PING`, `WINK`, `CBOR`, `CANCEL`, `KEEPALIVE` 100ms).
-- [ ] Kiểm thử toàn diện Milestone 1 bằng bộ Mock Test trên PC (`tests/test_milestone1_host.c`) và chạy CLI trên `Pico 2`. *(Bản mẫu tham khảo ban đầu đã được lưu trữ tại `docs/reference_m1/`)*
+- [x] **Bước 1.4:** Cài đặt `src/module/ui_manager/ui_manager.c/.h` *(WP-02 Kỳ, `8/8 PASS`)* và `src/module/ctaphid/ctaphid.c/.h` *(WP-02 Kỳ, `7/7 PASS`)* (ghép/phân mảnh gói 64 bytes: `INIT`, `PING`, `WINK`, `CBOR`, `CANCEL`, `KEEPALIVE` 100ms).
+- [x] Kiểm thử toàn diện Milestone 1 bằng bộ Host Unit Test (`tests/test_ui_manager_host.c`, `tests/test_ctaphid_host.c`) và ghép nối hoàn chỉnh trong `src/app/main.c`.
 
 ### Milestone 2 (Phase 1B): Lõi `CBOR`, `CTAP2 State Machine` & Crypto HAL Baseline (`RP2350` HW SHA-256/TRNG + `mbedTLS`)
-- [ ] Cài đặt `src/module/ctap2/cbor_codec.c/.h` (Canonical CBOR Encoder/Decoder không đệ quy, sắp xếp khóa theo chuẩn RFC 7049 §3.9).
-- [ ] Cài đặt `src/interface/crypto_if.h` và `src/bsp/crypto_hal_impl.c` với nhánh Baseline (`RP2350` Hardware TRNG & SHA-256 kết hợp `mbedTLS` ECC P-256, HMAC-SHA256 Key Wrapping, Flash storage cho Resident Keys & counter khi chưa gắn `ATECC608B`).
-- [ ] Cài đặt `src/module/ctap2/ctap2.c/.h`:
-  - [ ] `authenticatorGetInfo (0x04)`
-  - [ ] `authenticatorMakeCredential (0x01)` (xử lý `excludeList` đúng chuẩn FIDO2 + mã hóa chữ ký `ASN.1 DER`)
-  - [ ] `authenticatorGetAssertion (0x02)` (hỗ trợ Silent Probing `up=false` của Chrome/Edge) & `authenticatorGetNextAssertion (0x08)`
-  - [ ] `authenticatorReset (0x07)`
-- [ ] Tạo script kiểm thử `tools/test_ctap2.py` trên PC để verify đăng ký & đăng nhập Passkey.
+- [x] Cài đặt `src/module/ctap2/cbor_codec.c/.h` *(đã merge từ WP-03 Tuyên, kèm `tests/test_cbor_ctap2_host.c`)* (Canonical CBOR Encoder/Decoder không đệ quy, sắp xếp khóa theo chuẩn RFC 7049 §3.9).
+- [x] Cài đặt `src/interface/crypto_if.h`, `src/bsp/mbedtls_config.h`, `src/bsp/crypto_hal_impl.h/.c` với nhánh Baseline (`RP2350` HW TRNG & SHA-256 + `mbedTLS` ECC P-256 + HMAC-SHA256 Key Wrapping + 2 sector Flash cho 14 Resident Keys & `sign_count`).
+- [x] Cài đặt `src/module/ctap2/ctap2.c/.h` *(WP-03 Tuyên, `9/9 PASS`)*:
+  - [x] `authenticatorGetInfo (0x04)`
+  - [x] `authenticatorMakeCredential (0x01)` (xử lý `excludeList` đúng chuẩn FIDO2 + mã hóa chữ ký `ASN.1 DER`)
+  - [x] `authenticatorGetAssertion (0x02)` (hỗ trợ Silent Probing `up=false` của Chrome/Edge) & `authenticatorGetNextAssertion (0x08)`
+  - [x] `authenticatorReset (0x07)`
+- [x] Nạp `.uf2` lên `Pico 2` kiểm thử trực tiếp trên `https://webauthn.io` và `https://discord.com` thành công.
 
 ### Milestone 3 (Phase 2A): Tự viết Bus Driver `I2C0` & Device Driver `OLED SSD1306`
-- [ ] Tự viết `src/interface/bus_i2c_if.h` và `src/driver/bus/i2c_bus_rp2350.c/.h` (hỗ trợ timeout chống treo + 9-clock bus recovery).
-- [ ] Tự viết `src/driver/device/ssd1306_reg.h` và `src/driver/device/ssd1306.c/.h` từ thanh ghi Datasheet (dùng Context Struct `ssd1306_t` + `i2c_if_t`, bộ font ASCII 5x7).
-- [ ] Hiển thị trực quan trạng thái khóa: `READY`, `REGISTER: <rp.id>`, `LOGIN: <rp.id>`, `PRESS BOOTSEL`, `SUCCESS / TIMEOUT`.
+- [x] Tự viết `src/interface/bus_i2c_if.h` và `src/driver/bus/i2c_bus_rp2350.c/.h` (timeout `i2c_*_timeout_us`, `wake_pulse >= 60 us`, phục hồi bus `9-clock SCL + STOP`).
+- [x] Tích hợp `src/driver/device/ssd1306_reg.h` và `src/driver/device/ssd1306.c/.h` *(WP-04 Quân, 0 warnings dưới `-Werror`)*.
+- [x] Hiển thị trực quan trạng thái khóa lên OLED trong `main.c` (`READY`, `REGISTER: <rp.id>`, `LOGIN: <rp.id>`, `SUCCESS / TIMEOUT`, tự động về `READY` sau 2s).
 
 ### Milestone 4 (Phase 2B): Tự viết Device Driver `ATECC608B` Non-blocking & Chống mòn Flash
-- [ ] Tự viết `src/driver/device/atecc608_reg.h` và `src/driver/device/atecc608.c/.h` từ Datasheet:
-  - [ ] Xung đánh thức `Wake Pulse` (SDA thấp ≥ 60µs + chờ 1500µs non-blocking + kiểm tra `0x04, 0x11, 0x33, 0x43`).
-  - [ ] Thuật toán `CRC-16 (0x8005, bit-reflected)` cho khung lệnh và phản hồi.
-  - [ ] Máy trạng thái thực thi lệnh non-blocking (`Info 0x30`, `Random 0x1B`, `Nonce 0x16`, `SHA/HMAC 0x47`, `GenKey 0x40`, `Sign 0x41`, `Counter 0x24` làm `signCount`).
-- [ ] Tích hợp CLI qua cổng USB CDC Serial (`help`, `status`, `se_info`, `se_rng`, `se_counter`, `se_provision`) để demo trực tiếp giao tiếp I2C với thầy giáo.
+- [x] Tự viết `src/driver/device/atecc608_reg.h` và `src/driver/device/atecc608.c/.h` từ Datasheet:
+  - [x] Xung đánh thức `Wake Pulse` (SDA thấp 80µs + chờ 1500µs có `yield_cb` + kiểm tra `0x04, 0x11, 0x33, 0x43`).
+  - [x] Thuật toán `CRC-16 (0x8005, bit-reflected)` cho khung lệnh và phản hồi (đã verify vector `{0x04, 0x11} -> {0x33, 0x43}`).
+  - [x] Thực thi lệnh non-blocking (`Info 0x30`, `Read Config`, `Random 0x1B`, `Nonce 0x16`, `GenKey 0x40`, `Sign 0x41`, `Counter 0x24` làm `signCount`) + Auto-Fallback an toàn nếu chip chưa Lock OTP.
+- [x] Tích hợp CLI qua cổng USB CDC Serial (`help`, `status`, `i2c_scan`, `se_info`, `se_rng`, `se_counter`, `oled_test`) để demo trực tiếp giao tiếp I2C với thầy giáo.
 
 ### Milestone 5: Kiểm thử, Review bằng Skill `embedded-review` & Tài liệu Báo cáo
 - [ ] Chạy skill `embedded-review` để rà soát toàn bộ lỗi bộ nhớ, ISR, timeout và bảo mật.
@@ -77,3 +77,4 @@
 - **2026-11-24:** Khởi tạo cấu trúc Rules (`AGENTS.md`, `GEMINI.md`), 9 Skills trong `.agents/skills/` và bộ nhớ tiến độ `docs/PROGRESS.md`. Quyết định áp dụng chiến lược 2 giai đoạn (Working Baseline bằng thư viện trước, Custom I2C Drivers cho OLED + ATECC608B sau) với cơ chế tự động phát hiện phần cứng trên bus `I2C0` (`GPIO 4/5`).
 - **2026-11-24 (Datasheet Audit):** Kiểm định chéo 3 file PDF gốc trong `docs/datasheets/` (`RP-008373-DS-4-rp2350-datasheet.pdf`, `ATECC608B-...-DS40002239B.pdf`, `SSD1306.pdf`). Phát hiện và sửa triệt để 4 lỗi thanh ghi/ảo giác RP2350 trong `src/bsp/bsp_rp2350.c` và tài liệu: (1) sửa typo `io_qspi_hw` -> `ioqspi_hw`, (2) loại bỏ các tên thanh ghi không tồn tại (`SIEMP`, `GPIO_N_OE_CLR1`), (3) sửa lỗi ghi nhầm bit `1` của `gpio_hi_oe_clr` (là `GPIO33` chứ không phải `QSPI_CSN` bit `27` theo Table 20 tr. 57), (4) sửa lỗi index nhầm `pads_qspi_hw->io[1]` (`SD0`, vì `GPIO_QSPI_SS` nằm ở `io[5]` theo Table 935 tr. 730 và mặc định đã có `IE=1, OD=0, PUE=1` theo Table 942 tr. 733). Đã lập bảng tra cứu số trang tại `docs/datasheets/README.md`.
 - **2026-11-25 (Hands-On Self-Coding Mode):** Người dùng quyết định tự tay code từ con số 0 (bao gồm cả Milestone 1 / Chặng 1). Đã di dời mã nguồn mẫu Milestone 1 (`CMakeLists.txt`, `pico_sdk_import.cmake`, `src/`, `tests/`) vào `docs/reference_m1/`, cập nhật `AGENTS.md` và reset checklist Milestone 1 sang các bước nhỏ 1.1 → 1.4 để người dùng tự triển khai và Agent review từng bước.
+- **2026-12-15 (Full Integration & Real Hardware Verification):** Tích hợp đủ 5 tầng (tự code `crypto_hal_impl`, `i2c_bus_rp2350`, `atecc608`, `main.c` + hợp nhất module TV2/TV3/TV4); hoàn thiện 100% Doxygen TV1; sửa 3 lỗi thực nghiệm trên mạch thật: (1) `SSD1306` Write-Only NOP `{0x80, 0xE3}` + reset TX FIFO `DW_apb_i2c` khi `PICO_ERROR_TIMEOUT` trong `i2c_bus_rp2350.c`, (2) sửa `ctaphid_handle_init()` giữ nguyên `request_cid` (`0xFFFFFFFF`) trên header gói phản hồi `CTAPHID_INIT` theo CTAP §11.2.9.1.3, (3) đặt `GetInfo.rk = false` trong `ctap2.c` khi chưa có `ClientPIN/UV` để Edge/Chrome tự động chạy Non-Resident Key Wrapping. Đã verify thành công trên mạch thật (`0x3C` OLED + `0x60` ATECC608B `Rev 00 00 60 02` / `Serial 01 23 5A 13 AE BA 24 9A EE`), `webauthn.io` và `discord.com`.
