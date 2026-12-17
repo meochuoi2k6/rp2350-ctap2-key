@@ -146,6 +146,8 @@ typedef struct {
 | **Mốc 2** | Ghép `WP-01` + `WP-02` + `WP-03` (`cbor_codec`, `ctap2`): chạy thử Passkey trên `webauthn.io` | `[x]` | Đã ghép `ctap2` (`9/9 PASS`) + Adapter 2 pha trong `main.c`; build `.uf2` sẵn sàng nạp test mạch thật |
 | **Phase 2A** | Cài đặt `src/driver/bus/i2c_bus_rp2350.h/.c` và tích hợp `WP-04` (`OLED SSD1306`) vào `main.c` | `[x]` | Đã hoàn thành 0 warnings under `-Werror`; sẵn sàng test phần cứng OLED |
 | **Phase 2B** | Cài đặt `src/driver/device/atecc608_reg.h` & `atecc608.h/.c`; nối Auto-Fallback vào `crypto_hal_impl.c` + CLI | `[x]` | Đã verify CRC-16 `{0x04,0x11}->{0x33,0x43}` và build `.uf2` 190 KB sạch 100% |
+| **Phase 3A (`WP-01B`)** | Mở rộng `crypto_if.h` (`ecdh_keygen`, `ecdh_shared_secret`, `aes256_cbc_crypt`, `pin_get/set_state`), bật `MBEDTLS_ECDH_C` + `MBEDTLS_AES_C` | `[x]` | Khóa hợp đồng trên `main` cho `WP-03B` (`feat/tv3-tuyen-clientpin`) làm song song |
+| **Phase 3B (`WP-01B`)** | Triển khai ECDH P-256, AES-256-CBC và lưu `pin_set` / `pin_retries` / `pin_hash[16]` trong `crypto_hal_impl.c`; cập nhật `main.c` Adapter cho `ClientPIN (0x06)` & `PIN_REQUIRED` | `[ ]` | Tích hợp cùng `WP-03B` trước bảo vệ 23/12 |
 
 ---
 

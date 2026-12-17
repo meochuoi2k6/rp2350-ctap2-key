@@ -4,9 +4,9 @@
 | :--- | :--- |
 | **Mã gói công việc** | `WP-03` (Core CBOR Encoding/Decoding & FIDO2 CTAP2 Authenticator Logic) |
 | **Thành viên đảm nhiệm** | Thành viên 3 — **Tuyên** |
-| **Nhánh Git** | `feat/tv3-tuyen-cbor-ctap2` (tạo từ `main`) |
+| **Nhánh Git** | `feat/tv3-tuyen-cbor-ctap2` *(Giai đoạn 1)*; `feat/tv3-tuyen-clientpin` *(Giai đoạn 2 — ClientPIN)* |
 | **Phụ thuộc giao diện** | `src/interface/app_error.h`, `src/interface/crypto_if.h` (do `WP-01` khóa và cung cấp trên `main`) |
-| **Chuẩn & Tài liệu tham chiếu** | `RFC 7049 §3.9` (Canonical CBOR); `FIDO CTAP v2.1` (`MakeCredential`, `GetAssertion`, `GetInfo`, `Reset`); `RFC 8152` (`COSE_Key`); `MISRA-C:2012` |
+| **Chuẩn & Tài liệu tham chiếu** | `RFC 7049 §3.9` (Canonical CBOR); `FIDO CTAP v2.0 / v2.1 §6.5` (`ClientPIN pinProtocol = 1`, `MakeCredential`, `GetAssertion`, `GetInfo`, `Reset`); `RFC 8152` (`COSE_Key`); `MISRA-C:2012` |
 
 ---
 
@@ -64,16 +64,47 @@ Hàm chính `ctap2_handle_cbor(ctap2_ctx_t *ctx, const uint8_t *req, uint16_t re
 | `0x08U` | `authenticatorGetNextAssertion` | `false` | Duyệt lần lượt các bản ghi khớp còn lại đã lưu từ phiên `GetAssertion` gần nhất; trả `0x2E` nếu hết |
 | `0x07U` | `authenticatorReset` | `true` | Chờ xác nhận UP rồi gọi `crypto->reset_all_credentials()`, trả `0x00U` (`CTAP2_OK`) |
 
+### 2.4. Mở rộng Giao thức `authenticatorClientPIN (0x06)` & User Verification (`WP-03B`)
+
+Phạm vi `WP-03B` bổ sung hỗ trợ xác minh người dùng bằng mã PIN theo đặc tả `CTAP v2.0 §6.5` (`pinProtocol = 1`, chỉ dùng `ECDH P-256 + AES-256-CBC + HMAC-SHA256`), giữ nguyên cô lập phần cứng qua hợp đồng `crypto_if_t`.
+
+1. **Giao diện phụ thuộc bổ sung từ `src/interface/crypto_if.h` (`WP-01` cung cấp):**
+   - `ecdh_keygen()`, `ecdh_shared_secret()` (trả về `SHA-256(ECDH_X)`), `aes256_cbc_crypt()` (`IV = 0x00 * 16`), `pin_get_state()`, `pin_set_state()`.
+   - Hằng số dùng chung: `CRYPTO_AES256_KEY_SIZE (32U)`, `CRYPTO_AES_BLOCK_SIZE (16U)`, `CRYPTO_PIN_HASH_SIZE (16U)`, `CRYPTO_PIN_MAX_RETRIES (8U)`.
+
+2. **Trạng thái nội bộ cần bổ sung trong `ctap2_ctx_t` (`ctap2.h`) & vòng đời phiên:**
+   - Khóa tạm ECDH `ecdh_priv[32U]`, `ecdh_pub_xy[64U]` (khởi tạo khi gọi `ctap2_init()`, xoay vòng khi `Reset` hoặc quá giới hạn thử sai);
+   - Mã phiên `pin_token[16U]` (sinh bằng `random_bytes()` mỗi lần khởi động/reset), `pin_token_valid`, và bộ đếm `consecutive_failures` (`0..3`) để áp dụng giới hạn 3 lần sai liên tiếp trong 1 phiên cấp nguồn (`CTAP2_ERR_PIN_AUTH_BLOCKED = 0x34U`).
+
+3. **Đặc tả 5 lệnh con `authenticatorClientPIN (0x06)` (`subCommand` - Key `2`):**
+
+| `subCommand` | Tên | Tham số đầu vào bắt buộc | Phản hồi & Xử lý bắt buộc |
+| :---: | :--- | :--- | :--- |
+| `0x01U` | `getRetries` | Key `1: pinProtocol (1)` | Đọc `pin_get_state()`, trả Map `{ 3: retries }` |
+| `0x02U` | `getKeyAgreement` | Key `1: pinProtocol (1)` | Trả Map `{ 1: COSE_Key }` của `ecdh_pub_xy` (`kty=2`, `alg=-25 ECDH-ES+HKDF-256`, `crv=1`, `-2: X`, `-3: Y` theo đúng thứ tự Canonical CBOR) |
+| `0x03U` | `setPIN` | Key `1`, Key `3: keyAgreement`, Key `4: pinAuth (16B)`, Key `5: newPinEnc (64B)` | Kiểm tra chưa đặt PIN (nếu đã đặt trả `0x37U`). Tính `sharedSecret`, kiểm tra `pinAuth == LEFT(HMAC(sharedSecret, newPinEnc), 16)` (sai trả `0x33U`). Giải mã AES-256-CBC `newPinEnc`, bỏ padding `0x00` cuối; kiểm tra độ dài UTF-8 trong `[4..63]` bytes (sai trả `0x38U`), lưu `LEFT(SHA-256(pin), 16)` & `retries = 8` qua `pin_set_state()` |
+| `0x04U` | `changePIN` | Key `1`, Key `3: keyAgreement`, Key `4: pinAuth (16B)`, Key `5: newPinEnc (64B)`, Key `6: pinHashEnc (16B)` | Kiểm tra `retries` & `consecutive_failures`, kiểm tra `pinAuth == LEFT(HMAC(sharedSecret, newPinEnc || pinHashEnc), 16)`, đối chiếu `AES_DEC(pinHashEnc)` với `pin_hash` (sai trừ `retries`, trả `0x31U`/`0x34U`/`0x32U`); đúng thì cập nhật `pin_hash` mới và khôi phục `retries = 8` |
+| `0x05U` | `getPINToken` | Key `1`, Key `3: keyAgreement`, Key `4: pinAuth (16B)`, Key `6: pinHashEnc (16B)` | Xác thực `pinAuth == LEFT(HMAC(sharedSecret, pinHashEnc), 16)` và `AES_DEC(pinHashEnc) == pin_hash`. Nếu hợp lệ: khôi phục `retries = 8`, `consecutive_failures = 0`, trả Map `{ 2: AES_ENC(sharedSecret, pin_token) }`. Mọi lỗi sai PIN phải giảm `retries` trước rồi mới trả mã lỗi |
+
+4. **Tích hợp kiểm tra `pinAuth` & `GetInfo` vào các lệnh CTAP2 hiện có:**
+   - **`GetInfo (0x04U)`:** Cập nhật Key `4` (`options`: `"rk": true`, `"up": true`, `"plat": false`, `"clientPin": has_pin` — sắp theo thứ tự Canonical CBOR độ dài tăng dần rồi từ điển: `"rk"`, `"up"`, `"plat"`, `"clientPin"`), bổ sung Key `6` (`pinUvAuthProtocols`: `[1]`). Map tổng tăng từ 6 lên **7 cặp**.
+   - **`MakeCredential (0x01U)` & `GetAssertion (0x02U)`:** Bổ sung giải mã Key `pinAuth` (`8` / `6`) và Key `pinProtocol` (`9` / `7`). Nếu thiết bị đã đặt PIN mà gói yêu cầu thiếu `pinAuth` (trừ trường hợp `GetAssertion` silent `up=false`): trả `0x36U` (`CTAP2_ERR_PIN_REQUIRED`); nếu sai `LEFT(HMAC(pin_token, clientDataHash), 16)` trả `0x33U` (`PIN_AUTH_INVALID`); nếu hợp lệ thì bật thêm cờ `CTAP2_AUTH_FLAG_UV (0x04U)` vào `flags` (`0x45U` / `0x05U`). Lưu ý thứ tự kiểm tra với `WP-01`: hợp lệ `pinAuth` được xác minh trước khi yêu cầu xác nhận `BOOTSEL`.
+   - **`Reset (0x07U)`:** Đảm bảo xóa sạch PIN về trạng thái chưa cài (`pin_set = false`, `retries = 8U`) và xoay vòng `ecdh_priv` / `pin_token`.
+   - **Mã lỗi bổ sung trong `ctap2.h`:** `0x31U` (`PIN_INVALID`), `0x32U` (`PIN_BLOCKED`), `0x33U` (`PIN_AUTH_INVALID`), `0x34U` (`PIN_AUTH_BLOCKED`), `0x35U` (`PIN_NOT_SET`), `0x36U` (`PIN_REQUIRED`), `0x37U` (`PIN_POLICY_VIOLATION`), `0x38U` (`PIN_TOKEN_EXPIRED` / `PIN_NOT_SET` theo bảng §8.2 — chuẩn hóa nhất quán theo CTAP v2.0 §8.2).
+
 ---
 
 ## 3. Phân rã Công việc & Tiến độ (Work Breakdown Structure - WBS)
 
 | STT | Hạng mục công việc | Đầu ra | Trạng thái |
 | :-: | :--- | :--- | :---: |
-| 1 | Khởi tạo nhánh `feat/tv3-tuyen-cbor-ctap2`, cài đặt `cbor_codec.h/.c` (độc lập, bắt đầu ngay không cần chờ `crypto_if.h`) | `src/module/ctap2/cbor_codec.*` | `[x]` |
-| 2 | Sau khi `WP-01` đẩy `src/interface/crypto_if.h` lên `main`, cài đặt `ctap2.h/.c` (DER + `authData` + 5 lệnh CTAP2) | `src/module/ctap2/ctap2.*` | `[x]` |
-| 3 | Cài đặt Mock `crypto_if_t` và bộ test vector trong `tests/test_cbor_ctap2_host.c` | `tests/test_cbor_ctap2_host.c` | `[x]` |
-| 4 | Biên dịch & vượt qua 100% test case với cờ `MISRA-C:2012 -Werror`, tạo Pull Request vào `main` | PR đạt chuẩn tích hợp Mốc 2 | `[x]` |
+| 1 | Khởi tạo nhánh `feat/tv3-tuyen-cbor-ctap2`, cài đặt `cbor_codec.h/.c` | `src/module/ctap2/cbor_codec.*` | `[x]` |
+| 2 | Cài đặt `ctap2.h/.c` lõi 5 lệnh (`GetInfo`, `MakeCredential`, `GetAssertion`, `GetNextAssertion`, `Reset`) | `src/module/ctap2/ctap2.*` | `[x]` |
+| 3 | Cài đặt Mock `crypto_if_t` và 9/9 test case Host `cbor_ctap2` | `tests/test_cbor_ctap2_host.c` | `[x]` |
+| 4 | Tạo nhánh `feat/tv3-tuyen-clientpin` từ `main` (sau khi `WP-01` khóa `crypto_if.h` mở rộng) | Branch `feat/tv3-tuyen-clientpin` | `[ ]` |
+| 5 | Bổ sung mã lỗi `0x31..0x38`, trạng thái ECDH/pinToken vào `ctap2.h` & 5 lệnh con `0x06` trong `ctap2.c` | `src/module/ctap2/ctap2.*` | `[ ]` |
+| 6 | Cập nhật `GetInfo (clientPin, pinProtocols=[1], rk=true)`, kiểm tra `pinAuth` & bật cờ `UV (0x04U)` ở `MakeCredential`/`GetAssertion` | `src/module/ctap2/ctap2.c` | `[ ]` |
+| 7 | Bổ sung Mock ECDH/AES/PIN state và các test case `TC-07..TC-10` chạy pass với `-Werror` trước khi PR vào `main` | `tests/test_cbor_ctap2_host.c` | `[ ]` |
 
 ---
 
@@ -86,6 +117,10 @@ Hàm chính `ctap2_handle_cbor(ctap2_ctx_t *ctx, const uint8_t *req, uint16_t re
 4. **TC-04 (`MakeCredential` & `COSE_Key`):** Kiểm tra cờ `flags == 0x41U` (`AT | UP`), `signCount` định dạng Big-Endian, và thứ tự 5 khóa `COSE_Key` khớp byte-by-byte (`0x01 -> 0x03 -> 0x20 -> 0x21 -> 0x22`).
 5. **TC-05 (`excludeList` & `Silent Probing up=false`):** `MakeCredential` với `cred_id` trùng phải yêu cầu `need_up == true` trước khi trả `0x19U`; `GetAssertion` với `options.up = false` bắt buộc trả `out_need_up == false`.
 6. **TC-06 (`GetAssertion` + `GetNextAssertion`):** Khi có 2 Resident Keys cho cùng `rp.id`, `GetAssertion` trả `numberOfCredentials = 2` và `GetNextAssertion` trả tiếp bản ghi thứ 2.
+7. **TC-07 (`ClientPIN getRetries & getKeyAgreement`):** Kiểm tra `0x01 getRetries` trả `8` khi chưa đặt PIN; `0x02 getKeyAgreement` trả `COSE_Key` với `alg = -25` và đúng thứ tự 5 khóa Canonical CBOR.
+8. **TC-08 (`setPIN` & `getPINToken`):** Kiểm tra `setPIN` từ chối độ dài `< 4B` hoặc `>= 64B` (`0x37/0x38`), từ chối khi PIN đã tồn tại; xác thực `pinAuth` bằng `HMAC-SHA256` và giải mã nhận `pin_token[16]`.
+9. **TC-09 (`Brute-force Protection & changePIN`):** Nhập sai PIN 3 lần liên tiếp trong phiên trả `0x34 PIN_AUTH_BLOCKED`; thử sai đủ 8 lần trả `0x32 PIN_BLOCKED`; `changePIN` đúng PIN cũ khôi phục `retries = 8`.
+10. **TC-10 (`pinAuth Gate & UV Flag`):** Khi đã đặt PIN, `MakeCredential`/`GetAssertion` thiếu `pinAuth` trả `0x36 PIN_REQUIRED` (`out_need_up == false`), sai `pinAuth` trả `0x33`, đúng `pinAuth` bật cờ `CTAP2_AUTH_FLAG_UV (0x04U)` (`0x45U` / `0x05U`), và `Reset (0x07)` xóa sạch PIN.
 
 ### 4.2. Lệnh biên dịch & chạy kiểm thử bắt buộc trước khi gửi Pull Request
 ```bash

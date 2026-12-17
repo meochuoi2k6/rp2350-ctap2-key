@@ -34,6 +34,13 @@
 #define MBEDTLS_SHA256_C
 #define MBEDTLS_SHA256_ALT
 
+/* Trao đổi khóa Diffie-Hellman đường cong Elliptic (ECDH) cho ClientPIN (0x06) */
+#define MBEDTLS_ECDH_C
+
+/* Mã hóa khối đối xứng AES-256 chế độ CBC cho gói newPinEnc / pinHashEnc / pinToken */
+#define MBEDTLS_AES_C
+#define MBEDTLS_CIPHER_MODE_CBC
+
 #include "mbedtls/check_config.h"
 
 #endif /* MBEDTLS_CONFIG_H */

@@ -25,9 +25,6 @@
 /** @brief Kích thước khối nội bộ (Block Size) của SHA-256 theo RFC 2104: 64 bytes */
 #define CRYPTO_SHA256_BLOCK_SIZE        (64U)
 
-/** @brief Kích thước khóa bí mật đường cong Elliptic ECC P-256: 32 bytes (256 bits) */
-#define CRYPTO_P256_PRIVKEY_SIZE        (32U)
-
 /** @brief Kích thước mỗi tọa độ X/Y hoặc thành phần chữ ký R/S của P-256: 32 bytes */
 #define CRYPTO_P256_COORD_SIZE          (32U)
 
@@ -1236,6 +1233,103 @@ static app_err_t crypto_hal_sign_with_credential(
 }
 
 /*--------------------------------------------------------------------
+ * PHẦN MỞ RỘNG CLIENTPIN (0x06) — KHUNG STUB TẠM CHO BƯỚC P1.2 & P1.3
+ *--------------------------------------------------------------------*/
+
+/**
+ * @brief [TODO P1.2] Sinh cặp khóa tạm ECDH P-256 phục vụ `getKeyAgreement (0x02)`.
+ * @param[out] out_priv      Bộ đệm 32 bytes nhận khóa bí mật.
+ * @param[out] out_pubkey_xy Bộ đệm 64 bytes nhận khóa công khai `X || Y`.
+ * @return app_err_t Tạm trả `APP_ERR_NOT_READY` cho tới khi hoàn thiện Bước P1.2.
+ */
+static app_err_t crypto_hal_ecdh_keygen(
+    uint8_t out_priv[CRYPTO_P256_PRIVKEY_SIZE],
+    uint8_t out_pubkey_xy[CRYPTO_P256_PUBKEY_SIZE])
+{
+    (void)out_priv;
+    (void)out_pubkey_xy;
+    return APP_ERR_NOT_READY;
+}
+
+/**
+ * @brief [TODO P1.2] Tính `sharedSecret = SHA-256(ECDH_X(priv, peer_pubkey_xy))`.
+ * @param[in]  priv              Khóa bí mật tạm 32 bytes.
+ * @param[in]  peer_pubkey_xy    Khóa công khai 64 bytes từ Host.
+ * @param[out] out_shared_secret Bộ đệm 32 bytes nhận `sharedSecret`.
+ * @return app_err_t Tạm trả `APP_ERR_NOT_READY` cho tới khi hoàn thiện Bước P1.2.
+ */
+static app_err_t crypto_hal_ecdh_shared_secret(
+    const uint8_t priv[CRYPTO_P256_PRIVKEY_SIZE],
+    const uint8_t peer_pubkey_xy[CRYPTO_P256_PUBKEY_SIZE],
+    uint8_t out_shared_secret[CRYPTO_SHA256_DIGEST_SIZE])
+{
+    (void)priv;
+    (void)peer_pubkey_xy;
+    (void)out_shared_secret;
+    return APP_ERR_NOT_READY;
+}
+
+/**
+ * @brief [TODO P1.2] Mã hóa/giải mã AES-256-CBC với IV = 0x00*16 (pinProtocol = 1).
+ * @param[in]  key      Khóa AES-256 32 bytes.
+ * @param[in]  encrypt  `true` để mã hóa, `false` để giải mã.
+ * @param[in]  in_data  Dữ liệu đầu vào (bội số 16 bytes).
+ * @param[in]  len      Độ dài dữ liệu (bytes).
+ * @param[out] out_data Bộ đệm nhận kết quả.
+ * @return app_err_t Tạm trả `APP_ERR_NOT_READY` cho tới khi hoàn thiện Bước P1.2.
+ */
+static app_err_t crypto_hal_aes256_cbc_crypt(
+    const uint8_t key[CRYPTO_AES256_KEY_SIZE],
+    bool encrypt,
+    const uint8_t *in_data,
+    size_t len,
+    uint8_t *out_data)
+{
+    (void)key;
+    (void)encrypt;
+    (void)in_data;
+    (void)len;
+    (void)out_data;
+    return APP_ERR_NOT_READY;
+}
+
+/**
+ * @brief [TODO P1.3] Đọc trạng thái PIN đã lưu trong cấu trúc QSPI Flash `s_store`.
+ * @param[out] out_pin_set  Nhận cờ đã đặt PIN hay chưa.
+ * @param[out] out_retries  Nhận số lần thử còn lại.
+ * @param[out] out_pin_hash Nhận `LEFT(SHA-256(PIN), 16)`.
+ * @return app_err_t Tạm trả `APP_ERR_NOT_READY` cho tới khi hoàn thiện Bước P1.3.
+ */
+static app_err_t crypto_hal_pin_get_state(
+    bool *out_pin_set,
+    uint8_t *out_retries,
+    uint8_t out_pin_hash[CRYPTO_PIN_HASH_SIZE])
+{
+    (void)out_pin_set;
+    (void)out_retries;
+    (void)out_pin_hash;
+    return APP_ERR_NOT_READY;
+}
+
+/**
+ * @brief [TODO P1.3] Cập nhật trạng thái PIN vào `s_store` và ghi bền vững xuống Flash.
+ * @param[in] pin_set  Cờ đã đặt PIN.
+ * @param[in] retries  Số lần thử còn lại.
+ * @param[in] pin_hash Mảng 16 bytes `LEFT(SHA-256(PIN), 16)`.
+ * @return app_err_t Tạm trả `APP_ERR_NOT_READY` cho tới khi hoàn thiện Bước P1.3.
+ */
+static app_err_t crypto_hal_pin_set_state(
+    bool pin_set,
+    uint8_t retries,
+    const uint8_t pin_hash[CRYPTO_PIN_HASH_SIZE])
+{
+    (void)pin_set;
+    (void)retries;
+    (void)pin_hash;
+    return APP_ERR_NOT_READY;
+}
+
+/*--------------------------------------------------------------------
  * BẢNG HỢP ĐỒNG TĨNH BẤT BIẾN & HÀM XUẤT GIAO DIỆN
  *--------------------------------------------------------------------*/
 
@@ -1249,7 +1343,12 @@ static const crypto_if_t s_crypto_hal_if = {
     .generate_credential    = &crypto_hal_generate_credential,
     .find_credential        = &crypto_hal_find_credential,
     .sign_with_credential   = &crypto_hal_sign_with_credential,
-    .reset_all_credentials  = &crypto_hal_reset_all_credentials
+    .reset_all_credentials  = &crypto_hal_reset_all_credentials,
+    .ecdh_keygen            = &crypto_hal_ecdh_keygen,
+    .ecdh_shared_secret     = &crypto_hal_ecdh_shared_secret,
+    .aes256_cbc_crypt       = &crypto_hal_aes256_cbc_crypt,
+    .pin_get_state          = &crypto_hal_pin_get_state,
+    .pin_set_state          = &crypto_hal_pin_set_state
 };
 
 /**

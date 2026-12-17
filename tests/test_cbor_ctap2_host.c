@@ -426,6 +426,58 @@ static app_err_t mock_crypto_reset_all(void)
     return APP_ERR_OK;
 }
 
+static app_err_t mock_crypto_ecdh_keygen(uint8_t out_priv[CRYPTO_P256_PRIVKEY_SIZE],
+                                         uint8_t out_pubkey_xy[CRYPTO_P256_PUBKEY_SIZE])
+{
+    (void)out_priv;
+    (void)out_pubkey_xy;
+    return APP_ERR_NOT_READY;
+}
+
+static app_err_t mock_crypto_ecdh_shared_secret(const uint8_t priv[CRYPTO_P256_PRIVKEY_SIZE],
+                                                const uint8_t peer_pubkey_xy[CRYPTO_P256_PUBKEY_SIZE],
+                                                uint8_t out_shared_secret[CRYPTO_SHA256_DIGEST_SIZE])
+{
+    (void)priv;
+    (void)peer_pubkey_xy;
+    (void)out_shared_secret;
+    return APP_ERR_NOT_READY;
+}
+
+static app_err_t mock_crypto_aes256_cbc_crypt(const uint8_t key[CRYPTO_AES256_KEY_SIZE],
+                                              bool encrypt,
+                                              const uint8_t *in_data,
+                                              size_t len,
+                                              uint8_t *out_data)
+{
+    (void)key;
+    (void)encrypt;
+    (void)in_data;
+    (void)len;
+    (void)out_data;
+    return APP_ERR_NOT_READY;
+}
+
+static app_err_t mock_crypto_pin_get_state(bool *out_pin_set,
+                                           uint8_t *out_retries,
+                                           uint8_t out_pin_hash[CRYPTO_PIN_HASH_SIZE])
+{
+    (void)out_pin_set;
+    (void)out_retries;
+    (void)out_pin_hash;
+    return APP_ERR_NOT_READY;
+}
+
+static app_err_t mock_crypto_pin_set_state(bool pin_set,
+                                           uint8_t retries,
+                                           const uint8_t pin_hash[CRYPTO_PIN_HASH_SIZE])
+{
+    (void)pin_set;
+    (void)retries;
+    (void)pin_hash;
+    return APP_ERR_NOT_READY;
+}
+
 /** @brief Bảng hợp đồng Mock `crypto_if_t` truyền vào `ctap2_init` khi test trên máy tính */
 static const crypto_if_t s_mock_crypto_if = {
     .init                  = mock_crypto_init,
@@ -437,7 +489,12 @@ static const crypto_if_t s_mock_crypto_if = {
     .generate_credential   = mock_crypto_generate_credential,
     .find_credential       = mock_crypto_find_credential,
     .sign_with_credential  = mock_crypto_sign_with_credential,
-    .reset_all_credentials = mock_crypto_reset_all
+    .reset_all_credentials = mock_crypto_reset_all,
+    .ecdh_keygen           = mock_crypto_ecdh_keygen,
+    .ecdh_shared_secret    = mock_crypto_ecdh_shared_secret,
+    .aes256_cbc_crypt      = mock_crypto_aes256_cbc_crypt,
+    .pin_get_state         = mock_crypto_pin_get_state,
+    .pin_set_state         = mock_crypto_pin_set_state
 };
 
 /*--------------------------------------------------------------------

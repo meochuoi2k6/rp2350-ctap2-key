@@ -14,7 +14,7 @@
 ---
 
 ## 2. Trạng thái Hiện tại (Current Status)
-- **Giai đoạn hiện tại:** `Đã hoàn thành toàn bộ Phase 1 + Phase 2 và kiểm thử thành công trên phần cứng thật (Pico 2 + ATECC608B + OLED SSD1306 + webauthn.io + discord.com); chuẩn bị bảo vệ 16/12`
+- **Giai đoạn hiện tại:** `Đang mở rộng giai đoạn 3 (ClientPIN 0x06 / UV & Passkey rk=true cho buổi bảo vệ 23/12): Đã khóa hợp đồng crypto_if.h + bật mbedTLS ECDH/AES + cập nhật Plan WP-03B cho Tuyên làm song song; tiếp theo TV1 tự code 5 hàm ECDH/AES/PIN trong crypto_hal_impl.c`
 - **Trạng thái Build & Kiểm thử:** `HW_VERIFIED_OK` (`build/rp2350_ctap2_key.elf` `.text=96.648B / .bss=28.028B`, `.uf2=190 KB`, Stack `16 KB`; Host Unit Tests: `ui_manager 8/8`, `ctaphid 7/7`, `cbor_ctap2 9/9`, `atecc608_crc16 {0x04,0x11}->{0x33,0x43}`; Phần cứng thật: `lsusb 2e8a:4025`, `i2c_scan 0x3C & 0x60`, `se_info Rev 00 00 60 02 / Serial 01 23 5A 13 AE BA 24 9A EE`, `webauthn.io` & `discord.com` PASS; 0 warnings / 0 errors `-Werror`).
 - **Cấu hình Cờ CMake mặc định:**
   - `PICO_BOARD = pico2` (`PICO_PLATFORM = rp2350-arm-s`)
@@ -22,7 +22,8 @@
   - `USE_CUSTOM_ATECC_DRIVER = ON`
   - `USE_CUSTOM_OLED_DRIVER = ON`
 - **Bước tiếp theo cần làm ngay (`Next Step`):**
-  - Chèn nốt `Hình 6.1` (mạch thật + OLED) & `Hình 6.3` (`webauthn.io` / `discord.com`) vào báo cáo Word, dựng slide bảo vệ 4 người cho ngày `16/12/2026`.
+  - TV1 (`main`): tự viết 3 hàm mật mã `ecdh_keygen`, `ecdh_shared_secret`, `aes256_cbc_crypt` (Bước P1.2) và 2 hàm Flash `pin_get_state`, `pin_set_state` (Bước P1.3) trong `src/bsp/crypto_hal_impl.c`.
+  - TV3 (`feat/tv3-tuyen-clientpin`): triển khai `authenticatorClientPIN (0x06)` & kiểm tra `pinAuth`/`UV` theo đặc tả trong `docs/team/03_PLAN_TV3_TUYEN_CBOR_CTAP2.md`.
 
 ---
 
@@ -78,3 +79,4 @@
 - **2026-11-24 (Datasheet Audit):** Kiểm định chéo 3 file PDF gốc trong `docs/datasheets/` (`RP-008373-DS-4-rp2350-datasheet.pdf`, `ATECC608B-...-DS40002239B.pdf`, `SSD1306.pdf`). Phát hiện và sửa triệt để 4 lỗi thanh ghi/ảo giác RP2350 trong `src/bsp/bsp_rp2350.c` và tài liệu: (1) sửa typo `io_qspi_hw` -> `ioqspi_hw`, (2) loại bỏ các tên thanh ghi không tồn tại (`SIEMP`, `GPIO_N_OE_CLR1`), (3) sửa lỗi ghi nhầm bit `1` của `gpio_hi_oe_clr` (là `GPIO33` chứ không phải `QSPI_CSN` bit `27` theo Table 20 tr. 57), (4) sửa lỗi index nhầm `pads_qspi_hw->io[1]` (`SD0`, vì `GPIO_QSPI_SS` nằm ở `io[5]` theo Table 935 tr. 730 và mặc định đã có `IE=1, OD=0, PUE=1` theo Table 942 tr. 733). Đã lập bảng tra cứu số trang tại `docs/datasheets/README.md`.
 - **2026-11-25 (Hands-On Self-Coding Mode):** Người dùng quyết định tự tay code từ con số 0 (bao gồm cả Milestone 1 / Chặng 1). Đã di dời mã nguồn mẫu Milestone 1 (`CMakeLists.txt`, `pico_sdk_import.cmake`, `src/`, `tests/`) vào `docs/reference_m1/`, cập nhật `AGENTS.md` và reset checklist Milestone 1 sang các bước nhỏ 1.1 → 1.4 để người dùng tự triển khai và Agent review từng bước.
 - **2026-12-15 (Full Integration & Real Hardware Verification):** Tích hợp đủ 5 tầng (tự code `crypto_hal_impl`, `i2c_bus_rp2350`, `atecc608`, `main.c` + hợp nhất module TV2/TV3/TV4); hoàn thiện 100% Doxygen TV1; sửa 3 lỗi thực nghiệm trên mạch thật: (1) `SSD1306` Write-Only NOP `{0x80, 0xE3}` + reset TX FIFO `DW_apb_i2c` khi `PICO_ERROR_TIMEOUT` trong `i2c_bus_rp2350.c`, (2) sửa `ctaphid_handle_init()` giữ nguyên `request_cid` (`0xFFFFFFFF`) trên header gói phản hồi `CTAPHID_INIT` theo CTAP §11.2.9.1.3, (3) đặt `GetInfo.rk = false` trong `ctap2.c` khi chưa có `ClientPIN/UV` để Edge/Chrome tự động chạy Non-Resident Key Wrapping. Đã verify thành công trên mạch thật (`0x3C` OLED + `0x60` ATECC608B `Rev 00 00 60 02` / `Serial 01 23 5A 13 AE BA 24 9A EE`), `webauthn.io` và `discord.com`.
+- **2026-12-17 (ClientPIN Phase 3 Contract Lock):** Mở rộng `src/interface/crypto_if.h` (5 hằng số + 5 con trỏ hàm `ecdh_keygen`, `ecdh_shared_secret`, `aes256_cbc_crypt`, `pin_get_state`, `pin_set_state`), bật `MBEDTLS_ECDH_C` + `MBEDTLS_AES_C` + `MBEDTLS_CIPHER_MODE_CBC` trong `src/bsp/mbedtls_config.h`, bổ sung khung stub chuẩn MISRA-C trong `crypto_hal_impl.c` & `test_cbor_ctap2_host.c`, và cập nhật đặc tả `WP-03B` trong `docs/team/03_PLAN_TV3_TUYEN_CBOR_CTAP2.md` để TV3 làm song song trên nhánh riêng.

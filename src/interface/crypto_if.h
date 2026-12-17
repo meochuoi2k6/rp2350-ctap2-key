@@ -55,6 +55,21 @@ extern "C" {
 /** @brief Độ dài tối đa tên hiển thị/đăng nhập (`user.name`, chuỗi kết thúc `'\0'`): 64 bytes */
 #define CRYPTO_USER_NAME_MAX_LEN    (64U)
 
+/** @brief Kích thước khóa bí mật ECC P-256: 32 bytes */
+#define CRYPTO_P256_PRIVKEY_SIZE    (32U)
+
+/** @brief Kích thước khóa AES-256 cho giao thức ClientPIN (pinProtocol = 1): 32 bytes */
+#define CRYPTO_AES256_KEY_SIZE      (32U)
+
+/** @brief Kích thước 1 khối dữ liệu AES-CBC: 16 bytes */
+#define CRYPTO_AES_BLOCK_SIZE       (16U)
+
+/** @brief Độ dài mã băm PIN lưu trong Flash theo chuẩn CTAP 2.0: LEFT(SHA-256(PIN), 16) */
+#define CRYPTO_PIN_HASH_SIZE        (16U)
+
+/** @brief Số lần nhập sai PIN tối đa trước khi khóa cứng thiết bị tới khi Reset */
+#define CRYPTO_PIN_MAX_RETRIES      (8U)
+
 /*--------------------------------------------------------------------
  * CẤU TRÚC BẢN GHI KHÓA & BẢNG HỢP ĐỒNG MẬT MÃ
  *--------------------------------------------------------------------*/
@@ -178,6 +193,63 @@ typedef struct {
      * @return app_err_t `APP_ERR_OK` nếu xóa thành công.
      */
     app_err_t (*reset_all_credentials)(void);
+
+    /**
+     * @brief Sinh cặp khóa tạm `ECDH P-256` (`priv [32B]`, `pubkey_xy [64B]`) cho `getKeyAgreement (0x02)`.
+     * @param[out] out_priv      Mảng 32 bytes nhận khóa bí mật tạm thời `a` (`0 < a < n`).
+     * @param[out] out_pubkey_xy Mảng 64 bytes nhận khóa công khai `X (32B) || Y (32B)`.
+     * @return app_err_t `APP_ERR_OK` nếu sinh khóa thành công, `APP_ERR_CRYPTO` nếu lỗi ECDH/TRNG.
+     */
+    app_err_t (*ecdh_keygen)(uint8_t out_priv[CRYPTO_P256_PRIVKEY_SIZE],
+                             uint8_t out_pubkey_xy[CRYPTO_P256_PUBKEY_SIZE]);
+
+    /**
+     * @brief Tính khóa dùng chung `sharedSecret = SHA-256(ECDH_X(priv, peer_pubkey_xy))` theo `pinProtocol = 1`.
+     * @param[in]  priv              Khóa bí mật tạm 32 bytes của thiết bị.
+     * @param[in]  peer_pubkey_xy    Khóa công khai 64 bytes (`X || Y`) từ Host (`keyAgreement`).
+     * @param[out] out_shared_secret Mảng 32 bytes nhận `sharedSecret` dùng cho AES-256-CBC và HMAC.
+     * @return app_err_t `APP_ERR_OK` nếu hợp lệ, `APP_ERR_INVALID_PARAM`/`APP_ERR_CRYPTO` nếu điểm công khai sai.
+     */
+    app_err_t (*ecdh_shared_secret)(const uint8_t priv[CRYPTO_P256_PRIVKEY_SIZE],
+                                    const uint8_t peer_pubkey_xy[CRYPTO_P256_PUBKEY_SIZE],
+                                    uint8_t out_shared_secret[CRYPTO_SHA256_DIGEST_SIZE]);
+
+    /**
+     * @brief Mã hóa hoặc giải mã `AES-256-CBC` với `IV = 16 bytes 0x00` chuẩn CTAP 2.0 `pinProtocol = 1`.
+     * @param[in]  key      Khóa đối xứng AES-256 (32 bytes, thường là `sharedSecret`).
+     * @param[in]  encrypt  `true` để mã hóa (Encrypt), `false` để giải mã (Decrypt).
+     * @param[in]  in_data  Dữ liệu đầu vào (độ dài `len` bắt buộc là bội số dương của `16U`).
+     * @param[in]  len      Kích thước dữ liệu tính bằng bytes (`len > 0U && (len % 16U) == 0U`).
+     * @param[out] out_data Bộ đệm đầu ra kích thước tối thiểu `len` bytes.
+     * @return app_err_t `APP_ERR_OK` nếu thành công, `APP_ERR_INVALID_PARAM` nếu độ dài không hợp lệ.
+     */
+    app_err_t (*aes256_cbc_crypt)(const uint8_t key[CRYPTO_AES256_KEY_SIZE],
+                                  bool encrypt,
+                                  const uint8_t *in_data,
+                                  size_t len,
+                                  uint8_t *out_data);
+
+    /**
+     * @brief Đọc trạng thái PIN hiện tại đã lưu bền vững trong vùng nhớ Flash.
+     * @param[out] out_pin_set  Nhận `true` nếu thiết bị đã đặt PIN, `false` nếu chưa đặt PIN.
+     * @param[out] out_retries  Nhận số lần thử PIN còn lại (`0..CRYPTO_PIN_MAX_RETRIES`, có thể `NULL`).
+     * @param[out] out_pin_hash Mảng 16 bytes nhận `LEFT(SHA-256(PIN), 16)` (có thể `NULL` nếu chỉ hỏi cờ/retries).
+     * @return app_err_t `APP_ERR_OK` nếu đọc thành công, `APP_ERR_NOT_READY` nếu HAL chưa khởi tạo.
+     */
+    app_err_t (*pin_get_state)(bool *out_pin_set,
+                               uint8_t *out_retries,
+                               uint8_t out_pin_hash[CRYPTO_PIN_HASH_SIZE]);
+
+    /**
+     * @brief Cập nhật trạng thái PIN (`pin_set`, `retries`, `pin_hash[16]`) và ghi bền vững xuống QSPI Flash.
+     * @param[in] pin_set  `true` nếu đã thiết lập PIN; `false` để xóa PIN về trạng thái xuất xưởng.
+     * @param[in] retries  Số lần thử PIN còn lại (`<= CRYPTO_PIN_MAX_RETRIES`).
+     * @param[in] pin_hash Mảng 16 bytes `LEFT(SHA-256(PIN), 16)` (truyền `NULL` để giữ nguyên hoặc xóa khi `pin_set=false`).
+     * @return app_err_t `APP_ERR_OK` nếu ghi Flash thành công.
+     */
+    app_err_t (*pin_set_state)(bool pin_set,
+                               uint8_t retries,
+                               const uint8_t pin_hash[CRYPTO_PIN_HASH_SIZE]);
 } crypto_if_t;
 
 #ifdef __cplusplus
