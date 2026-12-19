@@ -33,6 +33,8 @@ extern "C" {
 #define CTAP2_CMD_GET_ASSERTION         (0x02U)
 /** @brief Lệnh truy vấn thông tin & năng lực của khóa (authenticatorGetInfo) */
 #define CTAP2_CMD_GET_INFO              (0x04U)
+/** @brief Lệnh quản lý mã PIN & cấp pinToken (authenticatorClientPIN, pinProtocol = 1) */
+#define CTAP2_CMD_CLIENT_PIN            (0x06U)
 /** @brief Lệnh khôi phục cài đặt gốc, xóa toàn bộ khóa người dùng (authenticatorReset) */
 #define CTAP2_CMD_RESET                 (0x07U)
 /** @brief Lệnh lấy tiếp tài khoản khớp kế tiếp khi có nhiều Passkey (authenticatorGetNextAssertion) */
@@ -46,6 +48,8 @@ extern "C" {
 #define CTAP2_OK                        (0x00U)
 /** @brief Mã lệnh không tồn tại hoặc khóa không hỗ trợ lệnh này */
 #define CTAP2_ERR_INVALID_COMMAND       (0x01U)
+/** @brief Giá trị tham số không hợp lệ (ví dụ pinProtocol khác 1) */
+#define CTAP2_ERR_INVALID_PARAMETER     (0x02U)
 /** @brief Dữ liệu CBOR đầu vào bị hỏng, cụt byte hoặc sai chuẩn Canonical */
 #define CTAP2_ERR_INVALID_CBOR          (0x12U)
 /** @brief Thiếu tham số bắt buộc trong CBOR Map của lệnh */
@@ -66,6 +70,20 @@ extern "C" {
 #define CTAP2_ERR_KEEPALIVE_CANCEL      (0x2DU)
 /** @brief Không tìm thấy khóa nào khớp với allowList hoặc tên miền rp.id */
 #define CTAP2_ERR_NO_CREDENTIALS        (0x2EU)
+/** @brief Mã PIN sai (đối chiếu pinHash thất bại) */
+#define CTAP2_ERR_PIN_INVALID           (0x31U)
+/** @brief Hết 8 lần thử PIN, thiết bị khóa PIN vĩnh viễn tới khi Reset */
+#define CTAP2_ERR_PIN_BLOCKED           (0x32U)
+/** @brief pinAuth (HMAC 16B) không khớp */
+#define CTAP2_ERR_PIN_AUTH_INVALID      (0x33U)
+/** @brief Sai PIN 3 lần liên tiếp trong 1 phiên cấp nguồn, cần rút cắm lại khóa */
+#define CTAP2_ERR_PIN_AUTH_BLOCKED      (0x34U)
+/** @brief Thiết bị chưa đặt PIN */
+#define CTAP2_ERR_PIN_NOT_SET           (0x35U)
+/** @brief Đã đặt PIN nhưng yêu cầu thiếu pinAuth */
+#define CTAP2_ERR_PIN_REQUIRED          (0x36U)
+/** @brief PIN mới vi phạm chính sách độ dài (4..63 bytes) */
+#define CTAP2_ERR_PIN_POLICY_VIOLATION  (0x37U)
 /** @brief Lỗi nội bộ khác (ví dụ lỗi giao tiếp phần cứng mật mã) */
 #define CTAP2_ERR_OTHER                 (0x7FU)
 
@@ -85,6 +103,11 @@ extern "C" {
 #define CTAP2_MAX_ASSERTION_CACHE       (8U)
 /** @brief Kích thước tối đa của chữ ký ECDSA P-256 sau khi bọc chuẩn ASN.1 DER (bytes) */
 #define CTAP2_DER_SIG_MAX_SIZE          (72U)
+
+/** @brief Kích thước pinToken và pinAuth (LEFT 16 bytes của HMAC-SHA256) theo pinProtocol 1 */
+#define CTAP2_PIN_TOKEN_SIZE            (16U)
+/** @brief Số lần sai PIN liên tiếp tối đa trong một phiên cấp nguồn */
+#define CTAP2_PIN_MAX_CONSEC_FAILS      (3U)
 
 /** @brief Bit 0 trong byte flags của authenticatorData: Người dùng hiện diện (User Present - UP) */
 #define CTAP2_AUTH_FLAG_UP              (0x01U)
@@ -119,8 +142,23 @@ typedef struct {
     uint8_t                     assertion_next_idx;
     /**< Chỉ số phần tử tiếp theo trong `assertion_cache` sẽ được trả về khi gọi GetNextAssertion */
 
-    bool                        assertion_up_flag;
-    /**< Ghi nhớ trạng thái cờ `UP` của phiên GetAssertion gốc để đồng nhất chữ ký các bản ghi kế tiếp */
+    uint8_t                     assertion_flags;
+    /**< Cờ authData (`UP`/`UV`) của phiên GetAssertion gốc, dùng lại cho GetNextAssertion */
+
+    uint8_t                     ecdh_priv[CRYPTO_P256_PRIVKEY_SIZE];
+    /**< Khóa bí mật ECDH tạm (keyAgreement) của phiên cấp nguồn, xoay vòng khi Reset / sai PIN */
+
+    uint8_t                     ecdh_pub_xy[CRYPTO_P256_PUBKEY_SIZE];
+    /**< Khóa công khai ECDH tạm trả về trong getKeyAgreement */
+
+    uint8_t                     pin_token[CTAP2_PIN_TOKEN_SIZE];
+    /**< pinToken ngẫu nhiên sinh mỗi lần khởi động; Host dùng nó tính pinAuth = HMAC(pinToken, clientDataHash) */
+
+    uint8_t                     pin_fail_count;
+    /**< Số lần sai PIN liên tiếp trong phiên (`0..3`), chỉ nằm trên RAM nên rút cắm là xóa */
+
+    bool                        pin_keys_ready;
+    /**< `true` khi đã sinh được cặp khóa ECDH + pinToken (tầng crypto đã hỗ trợ ECDH) */
 
     bool                        initialized;
     /**< Cờ đánh dấu ngữ cảnh `ctap2_ctx_t` đã được khởi tạo hợp lệ hay chưa */

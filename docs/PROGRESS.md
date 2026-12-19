@@ -15,7 +15,7 @@
 
 ## 2. Trạng thái Hiện tại (Current Status)
 - **Giai đoạn hiện tại:** `Đang mở rộng giai đoạn 3 (ClientPIN 0x06 / UV & Passkey rk=true cho buổi bảo vệ 23/12): Đã khóa hợp đồng crypto_if.h + bật mbedTLS ECDH/AES + cập nhật Plan WP-03B cho Tuyên làm song song; tiếp theo TV1 tự code 5 hàm ECDH/AES/PIN trong crypto_hal_impl.c`
-- **Trạng thái Build & Kiểm thử:** `HW_VERIFIED_OK` (`build/rp2350_ctap2_key.elf` `.text=96.648B / .bss=28.028B`, `.uf2=190 KB`, Stack `16 KB`; Host Unit Tests: `ui_manager 8/8`, `ctaphid 7/7`, `cbor_ctap2 9/9`, `atecc608_crc16 {0x04,0x11}->{0x33,0x43}`; Phần cứng thật: `lsusb 2e8a:4025`, `i2c_scan 0x3C & 0x60`, `se_info Rev 00 00 60 02 / Serial 01 23 5A 13 AE BA 24 9A EE`, `webauthn.io` & `discord.com` PASS; 0 warnings / 0 errors `-Werror`).
+- **Trạng thái Build & Kiểm thử:** `HW_VERIFIED_OK` (`build/rp2350_ctap2_key.elf` `.text=96.648B / .bss=28.028B`, `.uf2=190 KB`, Stack `16 KB`; Host Unit Tests: `ui_manager 8/8`, `ctaphid 7/7`, `cbor_ctap2 13/13`, `atecc608_crc16 {0x04,0x11}->{0x33,0x43}`; Phần cứng thật: `lsusb 2e8a:4025`, `i2c_scan 0x3C & 0x60`, `se_info Rev 00 00 60 02 / Serial 01 23 5A 13 AE BA 24 9A EE`, `webauthn.io` & `discord.com` PASS; 0 warnings / 0 errors `-Werror`).
 - **Cấu hình Cờ CMake mặc định:**
   - `PICO_BOARD = pico2` (`PICO_PLATFORM = rp2350-arm-s`)
   - `USE_HARDWARE_SE = ON` (Tự động quét I2C `0x60`; nếu chưa cắm `ATECC608B` hoặc chip chưa Lock OTP thì tự động fallback sang `RP2350` HW SHA-256/TRNG + `mbedTLS`)
@@ -23,7 +23,7 @@
   - `USE_CUSTOM_OLED_DRIVER = ON`
 - **Bước tiếp theo cần làm ngay (`Next Step`):**
   - TV1 (`main`): tự viết 3 hàm mật mã `ecdh_keygen`, `ecdh_shared_secret`, `aes256_cbc_crypt` (Bước P1.2) và 2 hàm Flash `pin_get_state`, `pin_set_state` (Bước P1.3) trong `src/bsp/crypto_hal_impl.c`.
-  - TV3 (`feat/tv3-tuyen-clientpin`): triển khai `authenticatorClientPIN (0x06)` & kiểm tra `pinAuth`/`UV` theo đặc tả trong `docs/team/03_PLAN_TV3_TUYEN_CBOR_CTAP2.md`.
+  - TV3 (`feat/tv3-tuyen-clientpin`): **ĐÃ XONG** `authenticatorClientPIN (0x06)` (5 lệnh con), cổng `pinAuth`/`UV`, `GetInfo` 7 khóa (`rk=true`, `clientPin`, `pinProtocols=[1]`), Reset xóa PIN; Host test `13/13 PASS` `-Werror`. Chờ TV1 thay stub `ecdh_*`/`aes256_cbc_crypt`/`pin_*_state` rồi test thật trên `webauthn.io` (UV = required).
 
 ---
 
