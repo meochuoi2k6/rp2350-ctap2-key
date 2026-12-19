@@ -101,10 +101,10 @@ Phạm vi `WP-03B` bổ sung hỗ trợ xác minh người dùng bằng mã PIN 
 | 1 | Khởi tạo nhánh `feat/tv3-tuyen-cbor-ctap2`, cài đặt `cbor_codec.h/.c` | `src/module/ctap2/cbor_codec.*` | `[x]` |
 | 2 | Cài đặt `ctap2.h/.c` lõi 5 lệnh (`GetInfo`, `MakeCredential`, `GetAssertion`, `GetNextAssertion`, `Reset`) | `src/module/ctap2/ctap2.*` | `[x]` |
 | 3 | Cài đặt Mock `crypto_if_t` và 9/9 test case Host `cbor_ctap2` | `tests/test_cbor_ctap2_host.c` | `[x]` |
-| 4 | Tạo nhánh `feat/tv3-tuyen-clientpin` từ `main` (sau khi `WP-01` khóa `crypto_if.h` mở rộng) | Branch `feat/tv3-tuyen-clientpin` | `[ ]` |
-| 5 | Bổ sung mã lỗi `0x31..0x38`, trạng thái ECDH/pinToken vào `ctap2.h` & 5 lệnh con `0x06` trong `ctap2.c` | `src/module/ctap2/ctap2.*` | `[ ]` |
-| 6 | Cập nhật `GetInfo (clientPin, pinProtocols=[1], rk=true)`, kiểm tra `pinAuth` & bật cờ `UV (0x04U)` ở `MakeCredential`/`GetAssertion` | `src/module/ctap2/ctap2.c` | `[ ]` |
-| 7 | Bổ sung Mock ECDH/AES/PIN state và các test case `TC-07..TC-10` chạy pass với `-Werror` trước khi PR vào `main` | `tests/test_cbor_ctap2_host.c` | `[ ]` |
+| 4 | Tạo nhánh `feat/tv3-tuyen-clientpin` từ `main` (sau khi `WP-01` khóa `crypto_if.h` mở rộng) | Branch `feat/tv3-tuyen-clientpin` | `[x]` |
+| 5 | Bổ sung mã lỗi `0x31..0x38`, trạng thái ECDH/pinToken vào `ctap2.h` & 5 lệnh con `0x06` trong `ctap2.c` | `src/module/ctap2/ctap2.*` | `[x]` |
+| 6 | Cập nhật `GetInfo (clientPin, pinProtocols=[1], rk=true)`, kiểm tra `pinAuth` & bật cờ `UV (0x04U)` ở `MakeCredential`/`GetAssertion` | `src/module/ctap2/ctap2.c` | `[x]` |
+| 7 | Bổ sung Mock ECDH/AES/PIN state và các test case `TC-07..TC-10` chạy pass với `-Werror` trước khi PR vào `main` | `tests/test_cbor_ctap2_host.c` | `[x]` |
 
 ---
 
@@ -132,4 +132,6 @@ gcc -std=c11 -Isrc/interface -Isrc/module/ctap2 \
     tests/test_cbor_ctap2_host.c \
     -o test_cbor_ctap2_host && ./test_cbor_ctap2_host
 ```
+> **Ghi chú WP-03B (đã làm theo CTAP 2.0 gốc, khác bảng §2.4 ở 3 điểm):** `setPIN` khi đã có PIN trả `0x33` (không phải `0x37`); `getPINToken` không cần `pinAuth` (Host chỉ gửi `keyAgreement` + `pinHashEnc`); `GetAssertion` thiếu `pinAuth` vẫn chạy và chỉ tắt cờ `UV` (chỉ `MakeCredential` trả `0x36`). Kết quả: `13/13 PASS`.
+
 **Điều kiện đạt:** Lệnh biên dịch trả về **0 warnings / 0 errors** và toàn bộ `6/6` kịch bản trong `./test_cbor_ctap2_host` đạt `PASS`.

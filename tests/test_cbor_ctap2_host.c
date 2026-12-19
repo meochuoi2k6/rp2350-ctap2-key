@@ -1,6 +1,6 @@
 /**
  * @file test_cbor_ctap2_host.c
- * @brief Host unit tests for Canonical CBOR codec (WP-03, TC-01 & boundary cases).
+ * @brief Host unit tests cho Canonical CBOR & CTAP2 (WP-03: TC-01..TC-06, WP-03B ClientPIN: TC-07..TC-10).
  */
 
 #include <stdio.h>
@@ -241,11 +241,19 @@ static const uint8_t              s_test_aaguid[CTAP2_AAGUID_SIZE] = {
     0x49U, 0x44U, 0x4FU, 0x32U, 0x2DU, 0x4BU, 0x45U, 0x59U
 };
 
+/** @brief Trạng thái PIN giả lập (thay cho vùng Flash PIN của TV1) */
+static bool    s_mock_pin_set     = false;
+static uint8_t s_mock_pin_retries = CRYPTO_PIN_MAX_RETRIES;
+static uint8_t s_mock_pin_hash[CRYPTO_PIN_HASH_SIZE];
+
 static void mock_crypto_reset_state(void)
 {
     (void)memset(s_mock_creds, 0, sizeof(s_mock_creds));
     s_mock_cred_count   = 0U;
     s_mock_sign_counter = 0x01020303UL;
+    s_mock_pin_set      = false;
+    s_mock_pin_retries  = CRYPTO_PIN_MAX_RETRIES;
+    (void)memset(s_mock_pin_hash, 0, sizeof(s_mock_pin_hash));
 }
 
 static app_err_t mock_crypto_init(void)
@@ -289,9 +297,14 @@ static app_err_t mock_crypto_hmac_sha256(const uint8_t *key,
                                          size_t         data_len,
                                          uint8_t        out_mac[CRYPTO_SHA256_DIGEST_SIZE])
 {
-    (void)key;
-    (void)key_len;
-    return mock_crypto_sha256(data, data_len, out_mac);
+    /* HMAC giả lập có phụ thuộc khóa: băm dữ liệu rồi XOR với khóa (đủ để phân biệt khóa đúng/sai) */
+    if ((key == NULL) || (key_len == 0U) || (mock_crypto_sha256(data, data_len, out_mac) != APP_ERR_OK)) {
+        return APP_ERR_INVALID_PARAM;
+    }
+    for (size_t i = 0U; i < CRYPTO_SHA256_DIGEST_SIZE; ++i) {
+        out_mac[i] = (uint8_t)(out_mac[i] ^ key[i % key_len]);
+    }
+    return APP_ERR_OK;
 }
 
 static app_err_t mock_crypto_random_bytes(uint8_t *out_buf, size_t len)
@@ -426,12 +439,13 @@ static app_err_t mock_crypto_reset_all(void)
     return APP_ERR_OK;
 }
 
+/* ECDH giả lập: sharedSecret = H(khóa công khai của Host), bỏ qua priv -> Host tự tính được cùng giá trị */
 static app_err_t mock_crypto_ecdh_keygen(uint8_t out_priv[CRYPTO_P256_PRIVKEY_SIZE],
                                          uint8_t out_pubkey_xy[CRYPTO_P256_PUBKEY_SIZE])
 {
-    (void)out_priv;
-    (void)out_pubkey_xy;
-    return APP_ERR_NOT_READY;
+    (void)memset(out_priv, 0x11, CRYPTO_P256_PRIVKEY_SIZE);
+    (void)memset(out_pubkey_xy, 0x33, CRYPTO_P256_PUBKEY_SIZE);
+    return APP_ERR_OK;
 }
 
 static app_err_t mock_crypto_ecdh_shared_secret(const uint8_t priv[CRYPTO_P256_PRIVKEY_SIZE],
@@ -439,43 +453,47 @@ static app_err_t mock_crypto_ecdh_shared_secret(const uint8_t priv[CRYPTO_P256_P
                                                 uint8_t out_shared_secret[CRYPTO_SHA256_DIGEST_SIZE])
 {
     (void)priv;
-    (void)peer_pubkey_xy;
-    (void)out_shared_secret;
-    return APP_ERR_NOT_READY;
+    return mock_crypto_sha256(peer_pubkey_xy, CRYPTO_P256_PUBKEY_SIZE, out_shared_secret);
 }
 
+/* AES giả lập: XOR với khóa (mã hóa = giải mã), đủ để kiểm tra luồng dữ liệu ClientPIN */
 static app_err_t mock_crypto_aes256_cbc_crypt(const uint8_t key[CRYPTO_AES256_KEY_SIZE],
                                               bool encrypt,
                                               const uint8_t *in_data,
                                               size_t len,
                                               uint8_t *out_data)
 {
-    (void)key;
     (void)encrypt;
-    (void)in_data;
-    (void)len;
-    (void)out_data;
-    return APP_ERR_NOT_READY;
+    for (size_t i = 0U; i < len; ++i) {
+        out_data[i] = (uint8_t)(in_data[i] ^ key[i % CRYPTO_AES256_KEY_SIZE]);
+    }
+    return APP_ERR_OK;
 }
 
 static app_err_t mock_crypto_pin_get_state(bool *out_pin_set,
                                            uint8_t *out_retries,
                                            uint8_t out_pin_hash[CRYPTO_PIN_HASH_SIZE])
 {
-    (void)out_pin_set;
-    (void)out_retries;
-    (void)out_pin_hash;
-    return APP_ERR_NOT_READY;
+    *out_pin_set = s_mock_pin_set;
+    *out_retries = s_mock_pin_retries;
+    if (out_pin_hash != NULL) {
+        (void)memcpy(out_pin_hash, s_mock_pin_hash, CRYPTO_PIN_HASH_SIZE);
+    }
+    return APP_ERR_OK;
 }
 
 static app_err_t mock_crypto_pin_set_state(bool pin_set,
                                            uint8_t retries,
                                            const uint8_t pin_hash[CRYPTO_PIN_HASH_SIZE])
 {
-    (void)pin_set;
-    (void)retries;
-    (void)pin_hash;
-    return APP_ERR_NOT_READY;
+    s_mock_pin_set     = pin_set;
+    s_mock_pin_retries = retries;
+    if (pin_hash != NULL) {
+        (void)memcpy(s_mock_pin_hash, pin_hash, CRYPTO_PIN_HASH_SIZE);
+    } else {
+        (void)memset(s_mock_pin_hash, 0, CRYPTO_PIN_HASH_SIZE);
+    }
+    return APP_ERR_OK;
 }
 
 /** @brief Bảng hợp đồng Mock `crypto_if_t` truyền vào `ctap2_init` khi test trên máy tính */
@@ -540,7 +558,7 @@ static bool test_tc02_asn1_der_corner_cases(void)
 }
 
 /**
- * @brief TC-03: Kiểm thử lệnh authenticatorGetInfo (0x04) chứa đủ khóa 1, 3, 4, 5, 7, 8.
+ * @brief TC-03: Kiểm thử lệnh authenticatorGetInfo (0x04) chứa đủ khóa 1, 3, 4, 5, 6, 7, 8.
  */
 static bool test_tc03_get_info(void)
 {
@@ -561,11 +579,11 @@ static bool test_tc03_get_info(void)
     size_t map_cnt = 0U;
     TEST_ASSERT(cbor_decoder_init(&dec, &resp[1], (size_t)resp_len - 1U) == APP_ERR_OK);
     TEST_ASSERT(cbor_decode_map_header(&dec, &map_cnt) == APP_ERR_OK);
-    TEST_ASSERT(map_cnt == 6U);
+    TEST_ASSERT(map_cnt == 7U);
 
-    /* Kiểm tra tuần tự đủ 6 khóa theo thứ tự Canonical: 1 -> 3 -> 4 -> 5 -> 7 -> 8 */
-    const uint64_t expected_keys[6] = { 1ULL, 3ULL, 4ULL, 5ULL, 7ULL, 8ULL };
-    for (size_t i = 0U; i < 6U; ++i) {
+    /* Kiểm tra tuần tự đủ 7 khóa theo thứ tự Canonical: 1 -> 3 -> 4 -> 5 -> 6 (pinProtocols) -> 7 -> 8 */
+    const uint64_t expected_keys[7] = { 1ULL, 3ULL, 4ULL, 5ULL, 6ULL, 7ULL, 8ULL };
+    for (size_t i = 0U; i < 7U; ++i) {
         uint64_t k = 0ULL;
         TEST_ASSERT(cbor_decode_uint(&dec, &k) == APP_ERR_OK);
         TEST_ASSERT(k == expected_keys[i]);
@@ -872,6 +890,282 @@ static bool test_tc06_multi_rk_assertion_and_reset(void)
     return true;
 }
 
+/*--------------------------------------------------------------------
+ * KỊCH BẢN KIỂM THỬ TC-07..TC-10 CHO CLIENTPIN (WP-03B)
+ * Test đóng vai trình duyệt (Host): khóa công khai ECDH của Host cố định 0x5A..,
+ * nên sharedSecret = mock_sha256(host_xy) ở cả hai phía.
+ *--------------------------------------------------------------------*/
+
+static void host_shared_secret(uint8_t ss[CRYPTO_SHA256_DIGEST_SIZE], uint8_t host_xy[CRYPTO_P256_PUBKEY_SIZE])
+{
+    (void)memset(host_xy, 0x5A, CRYPTO_P256_PUBKEY_SIZE);
+    (void)mock_crypto_sha256(host_xy, CRYPTO_P256_PUBKEY_SIZE, ss);
+}
+
+/**
+ * @brief Host gửi lệnh ClientPIN (0x06). `new_pin` dùng cho setPIN/changePIN, `cur_pin` cho changePIN/getPINToken.
+ *        `bad_auth = true` cố tình làm hỏng pinAuth. Trả về byte trạng thái resp[0].
+ */
+static uint8_t host_client_pin(ctap2_ctx_t *ctx, uint64_t sub, const char *new_pin, const char *cur_pin,
+                               bool bad_auth, uint8_t *resp, uint16_t *resp_len)
+{
+    uint8_t ss[CRYPTO_SHA256_DIGEST_SIZE];
+    uint8_t xy[CRYPTO_P256_PUBKEY_SIZE];
+    uint8_t mac_in[80];
+    uint8_t mac[CRYPTO_SHA256_DIGEST_SIZE];
+    uint8_t req[TEST_BUF_SIZE];
+    uint8_t digest[CRYPTO_SHA256_DIGEST_SIZE];
+    size_t mac_len = 0U;
+    bool need_up = false;
+    cbor_encoder_t enc;
+
+    host_shared_secret(ss, xy);
+    req[0] = CTAP2_CMD_CLIENT_PIN;
+    (void)cbor_encoder_init(&enc, &req[1], sizeof(req) - 1U);
+    size_t pairs = 2U + ((sub >= 3ULL) ? 1U : 0U) + ((new_pin != NULL) ? 2U : 0U) + ((cur_pin != NULL) ? 1U : 0U);
+    (void)cbor_encode_map_header(&enc, pairs);
+    (void)cbor_encode_uint(&enc, 1ULL);
+    (void)cbor_encode_uint(&enc, 1ULL);
+    (void)cbor_encode_uint(&enc, 2ULL);
+    (void)cbor_encode_uint(&enc, sub);
+    if (sub >= 3ULL) { /* 3: keyAgreement COSE_Key của Host */
+        (void)cbor_encode_uint(&enc, 3ULL);
+        (void)cbor_encode_map_header(&enc, 5U);
+        (void)cbor_encode_uint(&enc, 1ULL);
+        (void)cbor_encode_uint(&enc, 2ULL);
+        (void)cbor_encode_uint(&enc, 3ULL);
+        (void)cbor_encode_nint(&enc, -25LL);
+        (void)cbor_encode_nint(&enc, -1LL);
+        (void)cbor_encode_uint(&enc, 1ULL);
+        (void)cbor_encode_nint(&enc, -2LL);
+        (void)cbor_encode_bstr(&enc, &xy[0], 32U);
+        (void)cbor_encode_nint(&enc, -3LL);
+        (void)cbor_encode_bstr(&enc, &xy[32], 32U);
+    }
+    if (new_pin != NULL) { /* newPinEnc = AES(ss, PIN đệm 0x00 đủ 64B) */
+        (void)memset(mac_in, 0, sizeof(mac_in));
+        (void)memcpy(mac_in, new_pin, strlen(new_pin));
+        (void)mock_crypto_aes256_cbc_crypt(ss, true, mac_in, 64U, mac_in);
+        mac_len = 64U;
+    }
+    if (cur_pin != NULL) { /* pinHashEnc = AES(ss, LEFT(SHA-256(PIN), 16)) nối sau newPinEnc */
+        (void)mock_crypto_sha256((const uint8_t *)cur_pin, strlen(cur_pin), digest);
+        (void)mock_crypto_aes256_cbc_crypt(ss, true, digest, 16U, &mac_in[mac_len]);
+    }
+    if (new_pin != NULL) { /* 4: pinAuth = LEFT(HMAC(ss, newPinEnc [|| pinHashEnc]), 16) */
+        (void)mock_crypto_hmac_sha256(ss, sizeof(ss), mac_in, mac_len + ((cur_pin != NULL) ? 16U : 0U), mac);
+        mac[0] = (uint8_t)(mac[0] ^ (bad_auth ? 0xFFU : 0x00U));
+        (void)cbor_encode_uint(&enc, 4ULL);
+        (void)cbor_encode_bstr(&enc, mac, 16U);
+        (void)cbor_encode_uint(&enc, 5ULL);
+        (void)cbor_encode_bstr(&enc, mac_in, 64U);
+    }
+    if (cur_pin != NULL) {
+        (void)cbor_encode_uint(&enc, 6ULL);
+        (void)cbor_encode_bstr(&enc, &mac_in[mac_len], 16U);
+    }
+    (void)ctap2_handle_cbor(ctx, req, (uint16_t)(1U + cbor_encoder_len(&enc)), resp, resp_len, &need_up);
+    return (need_up ? 0xEEU : resp[0]); /* ClientPIN không bao giờ được đòi chạm nút */
+}
+
+/** @brief Lấy pinToken: getPINToken rồi giải mã { 2: AES(ss, token) }. */
+static bool host_get_pin_token(ctap2_ctx_t *ctx, const char *pin, uint8_t token[CTAP2_PIN_TOKEN_SIZE])
+{
+    uint8_t resp[TEST_CTAP2_MSG_BUF_SIZE];
+    uint16_t resp_len = 0U;
+    uint8_t ss[CRYPTO_SHA256_DIGEST_SIZE];
+    uint8_t xy[CRYPTO_P256_PUBKEY_SIZE];
+    TEST_ASSERT(host_client_pin(ctx, 5ULL, NULL, pin, false, resp, &resp_len) == CTAP2_OK);
+    TEST_ASSERT((resp_len == 20U) && (resp[1] == 0xA1U) && (resp[2] == 0x02U) && (resp[3] == 0x50U));
+    host_shared_secret(ss, xy);
+    (void)mock_crypto_aes256_cbc_crypt(ss, false, &resp[4], CTAP2_PIN_TOKEN_SIZE, token);
+    return true;
+}
+
+/** @brief Nối thêm pinAuth (key) và pinProtocol = 1 (key + 1) vào cuối Map yêu cầu (Map < 24 cặp). */
+static size_t append_pin_auth(uint8_t *req, size_t len, uint64_t key, const uint8_t *token, const uint8_t *cdh)
+{
+    uint8_t mac[CRYPTO_SHA256_DIGEST_SIZE];
+    cbor_encoder_t enc;
+    (void)mock_crypto_hmac_sha256(token, CTAP2_PIN_TOKEN_SIZE, cdh, CRYPTO_SHA256_DIGEST_SIZE, mac);
+    req[1] = (uint8_t)(req[1] + 2U);
+    (void)cbor_encoder_init(&enc, &req[len], TEST_BUF_SIZE);
+    (void)cbor_encode_uint(&enc, key);
+    (void)cbor_encode_bstr(&enc, mac, 16U);
+    (void)cbor_encode_uint(&enc, key + 1ULL);
+    (void)cbor_encode_uint(&enc, 1ULL);
+    return len + cbor_encoder_len(&enc);
+}
+
+/** @brief Đọc byte flags (authData[32]) từ phản hồi MakeCredential / GetAssertion (key 1 rồi key 2). */
+static uint8_t resp_auth_flags(const uint8_t *resp, uint16_t resp_len)
+{
+    cbor_decoder_t dec;
+    size_t cnt = 0U;
+    uint64_t k = 0ULL;
+    const uint8_t *ad = NULL;
+    size_t ad_len = 0U;
+    if ((cbor_decoder_init(&dec, &resp[1], (size_t)resp_len - 1U) != APP_ERR_OK) ||
+        (cbor_decode_map_header(&dec, &cnt) != APP_ERR_OK) || (cbor_decode_uint(&dec, &k) != APP_ERR_OK) ||
+        (cbor_skip_value(&dec) != APP_ERR_OK) || (cbor_decode_uint(&dec, &k) != APP_ERR_OK) ||
+        (cbor_decode_bstr(&dec, &ad, &ad_len) != APP_ERR_OK) || (ad_len < 37U)) {
+        return 0xFFU;
+    }
+    return ad[32];
+}
+
+/** @brief TC-07: getRetries = 8 khi chưa đặt PIN; getKeyAgreement trả COSE_Key alg = -25 đúng thứ tự Canonical. */
+static bool test_tc07_get_retries_and_key_agreement(void)
+{
+    mock_crypto_reset_state();
+    ctap2_ctx_t ctx;
+    uint8_t resp[TEST_CTAP2_MSG_BUF_SIZE];
+    uint16_t resp_len = 0U;
+    /* Hợp đồng crypto thiếu hàm phải bị ctap2_init từ chối ngay */
+    crypto_if_t incomplete = s_mock_crypto_if;
+    incomplete.pin_get_state = NULL;
+    TEST_ASSERT(ctap2_init(&ctx, &incomplete, s_test_aaguid) == APP_ERR_INVALID_PARAM);
+    TEST_ASSERT(ctap2_init(&ctx, &s_mock_crypto_if, s_test_aaguid) == APP_ERR_OK);
+
+    TEST_ASSERT(host_client_pin(&ctx, 1ULL, NULL, NULL, false, resp, &resp_len) == CTAP2_OK);
+    TEST_ASSERT((resp_len == 4U) && (resp[1] == 0xA1U) && (resp[2] == 0x03U) && (resp[3] == 0x08U));
+
+    TEST_ASSERT(host_client_pin(&ctx, 2ULL, NULL, NULL, false, resp, &resp_len) == CTAP2_OK);
+    TEST_ASSERT((resp[1] == 0xA1U) && (resp[2] == 0x01U) && (resp[3] == 0xA5U));
+    TEST_ASSERT((resp[4] == 0x01U) && (resp[5] == 0x02U));                       /* 1: 2 (EC2) */
+    TEST_ASSERT((resp[6] == 0x03U) && (resp[7] == 0x38U) && (resp[8] == 0x18U)); /* 3: -25 */
+    TEST_ASSERT((resp[9] == 0x20U) && (resp[10] == 0x01U));                      /* -1: 1 (P-256) */
+    TEST_ASSERT((resp[11] == 0x21U) && (resp[46] == 0x22U));                     /* -2: X, -3: Y */
+    TEST_ASSERT((resp_len == 81U) && (resp[13] == 0x20U) && (resp[14] == 0x33U));
+
+    /* pinProtocol khác 1 phải bị từ chối */
+    const uint8_t bad_proto[] = { CTAP2_CMD_CLIENT_PIN, 0xA2U, 0x01U, 0x02U, 0x02U, 0x01U };
+    bool need_up = false;
+    TEST_ASSERT(ctap2_handle_cbor(&ctx, bad_proto, (uint16_t)sizeof(bad_proto), resp, &resp_len, &need_up) == APP_ERR_OK);
+    TEST_ASSERT(resp[0] == CTAP2_ERR_INVALID_PARAMETER);
+    return true;
+}
+
+/** @brief TC-08: setPIN kiểm tra độ dài & pinAuth, không cho đặt lại; getPINToken giải mã ra đúng pinToken. */
+static bool test_tc08_set_pin_and_get_pin_token(void)
+{
+    mock_crypto_reset_state();
+    ctap2_ctx_t ctx;
+    uint8_t resp[TEST_CTAP2_MSG_BUF_SIZE];
+    uint16_t resp_len = 0U;
+    uint8_t token[CTAP2_PIN_TOKEN_SIZE];
+    TEST_ASSERT(ctap2_init(&ctx, &s_mock_crypto_if, s_test_aaguid) == APP_ERR_OK);
+
+    TEST_ASSERT(host_client_pin(&ctx, 5ULL, NULL, "1234", false, resp, &resp_len) == CTAP2_ERR_PIN_NOT_SET);
+    TEST_ASSERT(host_client_pin(&ctx, 3ULL, "123", NULL, false, resp, &resp_len) == CTAP2_ERR_PIN_POLICY_VIOLATION);
+    TEST_ASSERT(host_client_pin(&ctx, 3ULL, "1234", NULL, true, resp, &resp_len) == CTAP2_ERR_PIN_AUTH_INVALID);
+    TEST_ASSERT(s_mock_pin_set == false);
+
+    TEST_ASSERT(host_client_pin(&ctx, 3ULL, "1234", NULL, false, resp, &resp_len) == CTAP2_OK);
+    TEST_ASSERT((resp_len == 1U) && (s_mock_pin_set == true) && (s_mock_pin_retries == 8U));
+    TEST_ASSERT(host_client_pin(&ctx, 3ULL, "5678", NULL, false, resp, &resp_len) == CTAP2_ERR_PIN_AUTH_INVALID);
+
+    TEST_ASSERT(host_get_pin_token(&ctx, "1234", token));
+    TEST_ASSERT(memcmp(token, ctx.pin_token, CTAP2_PIN_TOKEN_SIZE) == 0);
+    return true;
+}
+
+/** @brief TC-09: sai 3 lần liên tiếp -> 0x34; phiên mới changePIN khôi phục retries = 8; hết retries -> 0x32. */
+static bool test_tc09_brute_force_and_change_pin(void)
+{
+    mock_crypto_reset_state();
+    ctap2_ctx_t ctx;
+    uint8_t resp[TEST_CTAP2_MSG_BUF_SIZE];
+    uint16_t resp_len = 0U;
+    uint8_t token[CTAP2_PIN_TOKEN_SIZE];
+    TEST_ASSERT(ctap2_init(&ctx, &s_mock_crypto_if, s_test_aaguid) == APP_ERR_OK);
+    TEST_ASSERT(host_client_pin(&ctx, 3ULL, "1234", NULL, false, resp, &resp_len) == CTAP2_OK);
+
+    TEST_ASSERT(host_client_pin(&ctx, 5ULL, NULL, "9999", false, resp, &resp_len) == CTAP2_ERR_PIN_INVALID);
+    TEST_ASSERT(host_client_pin(&ctx, 5ULL, NULL, "9999", false, resp, &resp_len) == CTAP2_ERR_PIN_INVALID);
+    TEST_ASSERT(host_client_pin(&ctx, 5ULL, NULL, "9999", false, resp, &resp_len) == CTAP2_ERR_PIN_AUTH_BLOCKED);
+    /* Phiên bị khóa: kể cả PIN đúng cũng bị từ chối và không trừ thêm retries */
+    TEST_ASSERT(host_client_pin(&ctx, 5ULL, NULL, "1234", false, resp, &resp_len) == CTAP2_ERR_PIN_AUTH_BLOCKED);
+    TEST_ASSERT(s_mock_pin_retries == 5U);
+
+    /* Rút cắm lại (init phiên mới, Flash giữ nguyên) -> changePIN với PIN cũ đúng */
+    TEST_ASSERT(ctap2_init(&ctx, &s_mock_crypto_if, s_test_aaguid) == APP_ERR_OK);
+    TEST_ASSERT(host_client_pin(&ctx, 4ULL, "5678", "0000", false, resp, &resp_len) == CTAP2_ERR_PIN_INVALID);
+    TEST_ASSERT(host_client_pin(&ctx, 4ULL, "5678", "1234", true, resp, &resp_len) == CTAP2_ERR_PIN_AUTH_INVALID);
+    TEST_ASSERT(host_client_pin(&ctx, 4ULL, "5678", "1234", false, resp, &resp_len) == CTAP2_OK);
+    TEST_ASSERT(s_mock_pin_retries == 8U);
+    TEST_ASSERT(host_get_pin_token(&ctx, "5678", token));
+    TEST_ASSERT(host_client_pin(&ctx, 5ULL, NULL, "1234", false, resp, &resp_len) == CTAP2_ERR_PIN_INVALID);
+
+    /* Còn 1 lần thử mà sai -> PIN_BLOCKED vĩnh viễn (tới khi Reset) */
+    s_mock_pin_retries = 1U;
+    TEST_ASSERT(host_client_pin(&ctx, 5ULL, NULL, "0000", false, resp, &resp_len) == CTAP2_ERR_PIN_BLOCKED);
+    TEST_ASSERT(host_client_pin(&ctx, 5ULL, NULL, "5678", false, resp, &resp_len) == CTAP2_ERR_PIN_BLOCKED);
+    return true;
+}
+
+/** @brief TC-10: cổng pinAuth cho MakeCredential/GetAssertion, cờ UV và Reset xóa PIN. */
+static bool test_tc10_pin_auth_gate_and_uv_flag(void)
+{
+    mock_crypto_reset_state();
+    ctap2_ctx_t ctx;
+    uint8_t req[TEST_CTAP2_MSG_BUF_SIZE];
+    uint8_t resp[TEST_CTAP2_MSG_BUF_SIZE];
+    uint16_t resp_len = 0U;
+    uint8_t token[CTAP2_PIN_TOKEN_SIZE];
+    uint8_t cdh[CRYPTO_SHA256_DIGEST_SIZE];
+    bool need_up = true;
+    const uint8_t uid[2] = { 0x0AU, 0x0BU };
+    TEST_ASSERT(ctap2_init(&ctx, &s_mock_crypto_if, s_test_aaguid) == APP_ERR_OK);
+    TEST_ASSERT(host_client_pin(&ctx, 3ULL, "1234", NULL, false, resp, &resp_len) == CTAP2_OK);
+    TEST_ASSERT(host_get_pin_token(&ctx, "1234", token));
+
+    /* MakeCredential thiếu pinAuth -> 0x36, không đòi chạm nút */
+    size_t len = build_make_cred_req(req, sizeof(req), "webauthn.io", uid, sizeof(uid), "alice", NULL, 0U, true);
+    TEST_ASSERT(ctap2_handle_cbor(&ctx, req, (uint16_t)len, resp, &resp_len, &need_up) == APP_ERR_OK);
+    TEST_ASSERT((resp[0] == CTAP2_ERR_PIN_REQUIRED) && (need_up == false));
+
+    /* pinAuth tính bằng token sai -> 0x33 */
+    (void)memset(cdh, 0x42, sizeof(cdh)); /* clientDataHash mà build_make_cred_req dùng */
+    uint8_t wrong_token[CTAP2_PIN_TOKEN_SIZE];
+    (void)memset(wrong_token, 0x00, sizeof(wrong_token));
+    size_t bad_len = append_pin_auth(req, len, 8ULL, wrong_token, cdh);
+    TEST_ASSERT(ctap2_handle_cbor(&ctx, req, (uint16_t)bad_len, resp, &resp_len, &need_up) == APP_ERR_OK);
+    TEST_ASSERT(resp[0] == CTAP2_ERR_PIN_AUTH_INVALID);
+
+    /* pinAuth đúng -> flags = AT | UV | UP = 0x45 */
+    len = build_make_cred_req(req, sizeof(req), "webauthn.io", uid, sizeof(uid), "alice", NULL, 0U, true);
+    len = append_pin_auth(req, len, 8ULL, token, cdh);
+    TEST_ASSERT(ctap2_handle_cbor(&ctx, req, (uint16_t)len, resp, &resp_len, &need_up) == APP_ERR_OK);
+    TEST_ASSERT((resp[0] == CTAP2_OK) && (need_up == true) && (resp_auth_flags(resp, resp_len) == 0x45U));
+
+    /* GetAssertion: không pinAuth -> UP only (0x01); có pinAuth -> UP | UV (0x05) */
+    (void)memset(cdh, 0x77, sizeof(cdh));
+    cbor_encoder_t enc;
+    req[0] = CTAP2_CMD_GET_ASSERTION;
+    (void)cbor_encoder_init(&enc, &req[1], sizeof(req) - 1U);
+    (void)cbor_encode_map_header(&enc, 2U);
+    (void)cbor_encode_uint(&enc, 1ULL);
+    (void)cbor_encode_tstr(&enc, "webauthn.io");
+    (void)cbor_encode_uint(&enc, 2ULL);
+    (void)cbor_encode_bstr(&enc, cdh, sizeof(cdh));
+    len = 1U + cbor_encoder_len(&enc);
+    TEST_ASSERT(ctap2_handle_cbor(&ctx, req, (uint16_t)len, resp, &resp_len, &need_up) == APP_ERR_OK);
+    TEST_ASSERT((resp[0] == CTAP2_OK) && (resp_auth_flags(resp, resp_len) == 0x01U));
+    len = append_pin_auth(req, len, 6ULL, token, cdh);
+    TEST_ASSERT(ctap2_handle_cbor(&ctx, req, (uint16_t)len, resp, &resp_len, &need_up) == APP_ERR_OK);
+    TEST_ASSERT((resp[0] == CTAP2_OK) && (resp_auth_flags(resp, resp_len) == 0x05U));
+
+    /* Reset -> xóa PIN, MakeCredential không cần pinAuth nữa */
+    const uint8_t reset_req[1] = { CTAP2_CMD_RESET };
+    TEST_ASSERT(ctap2_handle_cbor(&ctx, reset_req, 1U, resp, &resp_len, &need_up) == APP_ERR_OK);
+    TEST_ASSERT((resp[0] == CTAP2_OK) && (s_mock_pin_set == false) && (s_mock_pin_retries == 8U));
+    len = build_make_cred_req(req, sizeof(req), "webauthn.io", uid, sizeof(uid), "alice", NULL, 0U, true);
+    TEST_ASSERT(ctap2_handle_cbor(&ctx, req, (uint16_t)len, resp, &resp_len, &need_up) == APP_ERR_OK);
+    TEST_ASSERT((resp[0] == CTAP2_OK) && (resp_auth_flags(resp, resp_len) == 0x41U));
+    return true;
+}
+
 static void run_test(const char *name, bool (*fn)(void))
 {
     s_tests_run += 1U;
@@ -894,6 +1188,10 @@ int main(void)
     run_test("test_tc04_make_credential_and_cose_key", test_tc04_make_credential_and_cose_key);
     run_test("test_tc05_exclude_list_and_silent_probing", test_tc05_exclude_list_and_silent_probing);
     run_test("test_tc06_multi_rk_assertion_and_reset", test_tc06_multi_rk_assertion_and_reset);
+    run_test("test_tc07_get_retries_and_key_agreement", test_tc07_get_retries_and_key_agreement);
+    run_test("test_tc08_set_pin_and_get_pin_token", test_tc08_set_pin_and_get_pin_token);
+    run_test("test_tc09_brute_force_and_change_pin", test_tc09_brute_force_and_change_pin);
+    run_test("test_tc10_pin_auth_gate_and_uv_flag", test_tc10_pin_auth_gate_and_uv_flag);
 
     (void)printf("\nSummary: %lu/%lu passed\n",
                  (unsigned long)(s_tests_run - s_tests_failed),
