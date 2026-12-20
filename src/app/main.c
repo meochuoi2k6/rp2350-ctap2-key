@@ -45,6 +45,9 @@
 /** @brief Thời gian giữ màn hình kết quả (SUCCESS/TIMEOUT) trên OLED trước khi về READY */
 #define APP_OLED_RESULT_HOLD_MS     (2000U)
 
+/** @brief Khóa CBOR số 8 (pinAuth) trong bản tin MakeCredential (CTAP 2.0 Mục 5.1) */
+#define APP_CTAP2_MC_KEY_PIN_AUTH   (8ULL)
+
 /** @brief Mã định danh dòng sản phẩm AAGUID (16 bytes) cho khóa Pico 2 FIDO2 */
 static const uint8_t k_fido_aaguid[CTAP2_AAGUID_SIZE] = {
     0x52U, 0x50U, 0x32U, 0x33U, 0x35U, 0x30U, 0x46U, 0x49U,
@@ -171,6 +174,50 @@ static void app_extract_rp_id(
 }
 
 /**
+ * @brief Kiểm tra không phá hủy xem CBOR Map đầu vào của lệnh CTAP2 có chứa khóa số nguyên `target_key` hay không.
+ * @details Dùng để phát hiện nhanh gói `MakeCredential (0x01)` có mang theo `pinAuth` (Key `8`) trước khi
+ *          bắt người dùng bấm nút `BOOTSEL`. Nếu thiết bị đã đặt PIN mà gói thiếu Key `8`, `main.c` sẽ cho
+ *          chạy thẳng `ctap2_handle_cbor()` ở pha 1 để trả về `CTAP2_ERR_PIN_REQUIRED (0x36)` ngay lập tức.
+ * @param[in] req        Con trỏ tới gói lệnh CTAP2 thô (byte đầu là mã lệnh, tiếp theo là CBOR payload).
+ * @param[in] req_len    Tổng độ dài gói lệnh `req` tính bằng bytes.
+ * @param[in] target_key Khóa số nguyên không dấu cần tìm (ví dụ `APP_CTAP2_MC_KEY_PIN_AUTH`).
+ * @return bool `true` nếu tìm thấy `target_key` trong CBOR Map gốc, `false` nếu thiếu hoặc CBOR lỗi.
+ */
+static bool app_cbor_map_has_uint_key(
+    const uint8_t *req,
+    uint16_t req_len,
+    uint64_t target_key)
+{
+    cbor_decoder_t dec;
+    size_t map_pairs = 0U;
+    size_t pair_idx = 0U;
+
+    if ((req == NULL) || (req_len < 2U)) {
+        return false;
+    }
+
+    if ((cbor_decoder_init(&dec, &req[1], (size_t)req_len - 1U) != APP_ERR_OK) ||
+        (cbor_decode_map_header(&dec, &map_pairs) != APP_ERR_OK)) {
+        return false;
+    }
+
+    for (pair_idx = 0U; pair_idx < map_pairs; pair_idx++) {
+        uint64_t key_val = 0U;
+        if (cbor_decode_uint(&dec, &key_val) != APP_ERR_OK) {
+            return false;
+        }
+        if (key_val == target_key) {
+            return true;
+        }
+        if (cbor_skip_value(&dec) != APP_ERR_OK) {
+            return false;
+        }
+    }
+
+    return false;
+}
+
+/**
  * @brief Cập nhật màn hình OLED khi bắt đầu một phiên chờ User Presence (bấm nút `BOOTSEL`).
  * @param[in] req     Con trỏ tới gói yêu cầu CTAP2 dùng để phân biệt Register/Login và trích tên miền.
  * @param[in] req_len Độ dài gói yêu cầu `req` tính bằng bytes.
@@ -255,9 +302,24 @@ static app_err_t app_ctaphid_cbor_adapter(
                            (unsigned int)request[0], (unsigned int)request_len);
         }
 
-        /* Trì hoãn lệnh làm biến đổi Flash (MakeCredential / Reset) tới khi đã bấm BOOTSEL */
-        if (((request_len >= 2U) && (request[0] == CTAP2_CMD_MAKE_CREDENTIAL)) ||
-            ((request_len == 1U) && (request[0] == CTAP2_CMD_RESET))) {
+        /* Trì hoãn lệnh làm biến đổi Flash (MakeCredential / Reset) tới khi đã bấm BOOTSEL.
+         * Nếu đã đặt ClientPIN mà MakeCredential thiếu pinAuth (Key 8), cho chạy thẳng
+         * ctap2_handle_cbor() để trả 0x36 (PIN_REQUIRED) ngay lập tức thay vì chờ BOOTSEL vô ích. */
+        bool delay_mc_for_up = false;
+        if ((request_len >= 2U) && (request[0] == CTAP2_CMD_MAKE_CREDENTIAL)) {
+            bool pin_set = false;
+            if ((ctap2_ctx->crypto != NULL) && (ctap2_ctx->crypto->pin_get_state != NULL)) {
+                if (ctap2_ctx->crypto->pin_get_state(&pin_set, NULL, NULL) != APP_ERR_OK) {
+                    pin_set = false;
+                }
+            }
+            if ((!pin_set) ||
+                app_cbor_map_has_uint_key(request, request_len, APP_CTAP2_MC_KEY_PIN_AUTH)) {
+                delay_mc_for_up = true;
+            }
+        }
+
+        if (delay_mc_for_up || ((request_len == 1U) && (request[0] == CTAP2_CMD_RESET))) {
             *out_need_up = true;
             app_oled_show_up_prompt(request, request_len);
             usb_cdc_print("[CTAP2] Cho xac nhan nut BOOTSEL (UP)...\r\n");
@@ -502,6 +564,107 @@ static void app_cli_cmd_se_counter(const bus_i2c_if_t *i2c_bus, const board_bsp_
 }
 
 /**
+ * @brief Tự kiểm tra các hàm mật mã ClientPIN (`ECDH P-256`, `Invalid-Curve`, `AES-256-CBC`, `PIN State`) trên Pico 2.
+ * @details Chỉ dùng hợp đồng `crypto_if_t` (giữ kiến trúc 5 tầng sạch), không ghi sửa vùng nhớ Flash PIN thật.
+ * @param[in] crypto Hợp đồng mật mã `crypto_if_t`.
+ * @param[in] bsp    Hợp đồng thời gian `board_bsp_if_t` để nhường CPU cho USB khi in log.
+ */
+static void app_cli_cmd_crypto_test(const crypto_if_t *crypto, const board_bsp_if_t *bsp)
+{
+    uint8_t priv_a[CRYPTO_P256_PRIVKEY_SIZE];
+    uint8_t pub_a[CRYPTO_P256_PUBKEY_SIZE];
+    uint8_t priv_b[CRYPTO_P256_PRIVKEY_SIZE];
+    uint8_t pub_b[CRYPTO_P256_PUBKEY_SIZE];
+    uint8_t sec_ab[CRYPTO_SHA256_DIGEST_SIZE];
+    uint8_t sec_ba[CRYPTO_SHA256_DIGEST_SIZE];
+    uint8_t sec_bad[CRYPTO_SHA256_DIGEST_SIZE];
+    uint8_t aes_pt[CRYPTO_AES_BLOCK_SIZE * 2U];
+    uint8_t aes_ct[CRYPTO_AES_BLOCK_SIZE * 2U];
+    uint8_t aes_dec[CRYPTO_AES_BLOCK_SIZE * 2U];
+    size_t idx = 0U;
+    bool pin_set = false;
+    uint8_t pin_retries = 0U;
+    bool test1_ok = false;
+    bool test2_ok = false;
+    bool test3_ok = false;
+    bool test4_ok = false;
+
+    if ((crypto->ecdh_keygen == NULL) || (crypto->ecdh_shared_secret == NULL) ||
+        (crypto->aes256_cbc_crypt == NULL) || (crypto->pin_get_state == NULL)) {
+        usb_cdc_print("[CRYPTO] Hop dong crypto_if_t thieu ham ClientPIN!\r\n");
+        return;
+    }
+
+    (void)memset(priv_a, 0, sizeof(priv_a));
+    (void)memset(pub_a, 0, sizeof(pub_a));
+    (void)memset(priv_b, 0, sizeof(priv_b));
+    (void)memset(pub_b, 0, sizeof(pub_b));
+    (void)memset(sec_ab, 0, sizeof(sec_ab));
+    (void)memset(sec_ba, 0, sizeof(sec_ba));
+    (void)memset(sec_bad, 0, sizeof(sec_bad));
+    (void)memset(aes_ct, 0, sizeof(aes_ct));
+    (void)memset(aes_dec, 0, sizeof(aes_dec));
+    for (idx = 0U; idx < sizeof(aes_pt); idx++) {
+        aes_pt[idx] = (uint8_t)(0xA0U + (uint32_t)idx);
+    }
+
+    /* 1. ECDH P-256 Alice <-> Bob: sharedSecret phai trung khop 32 bytes */
+    if ((crypto->ecdh_keygen(priv_a, pub_a) == APP_ERR_OK) &&
+        (crypto->ecdh_keygen(priv_b, pub_b) == APP_ERR_OK) &&
+        (crypto->ecdh_shared_secret(priv_a, pub_b, sec_ab) == APP_ERR_OK) &&
+        (crypto->ecdh_shared_secret(priv_b, pub_a, sec_ba) == APP_ERR_OK) &&
+        (memcmp(sec_ab, sec_ba, CRYPTO_SHA256_DIGEST_SIZE) == 0)) {
+        test1_ok = true;
+    }
+    usb_cdc_printf("[CRYPTO] 1. ECDH P-256 sharedSecret: %s\r\n", test1_ok ? "PASS" : "FAIL");
+    app_cli_pump_usb(bsp, 2U);
+
+    /* 2. Chong Invalid-Curve Attack: dao 1 bit cua pub_b phai bi tu choi (APP_ERR_INVALID_PARAM) */
+    pub_b[0] ^= 0x01U;
+    if (crypto->ecdh_shared_secret(priv_a, pub_b, sec_bad) == APP_ERR_INVALID_PARAM) {
+        test2_ok = true;
+    }
+    usb_cdc_printf("[CRYPTO] 2. ECDH Invalid-Curve Check: %s\r\n", test2_ok ? "PASS" : "FAIL");
+    app_cli_pump_usb(bsp, 2U);
+
+    /* 3. AES-256-CBC (IV=0x00*16) round-trip 32B va tu choi do dai le 15B */
+    if (test1_ok &&
+        (crypto->aes256_cbc_crypt(sec_ab, true, aes_pt, sizeof(aes_pt), aes_ct) == APP_ERR_OK) &&
+        (memcmp(aes_ct, aes_pt, sizeof(aes_pt)) != 0) &&
+        (crypto->aes256_cbc_crypt(sec_ab, false, aes_ct, sizeof(aes_ct), aes_dec) == APP_ERR_OK) &&
+        (memcmp(aes_dec, aes_pt, sizeof(aes_pt)) == 0) &&
+        (crypto->aes256_cbc_crypt(sec_ab, true, aes_pt, 15U, aes_ct) == APP_ERR_INVALID_PARAM)) {
+        test3_ok = true;
+    }
+    usb_cdc_printf("[CRYPTO] 3. AES-256-CBC Round-Trip:  %s\r\n", test3_ok ? "PASS" : "FAIL");
+    app_cli_pump_usb(bsp, 2U);
+
+    /* 4. Doc trang thai PIN hien tai tu Flash v2 (khong ghi thay doi Flash) */
+    if (crypto->pin_get_state(&pin_set, &pin_retries, NULL) == APP_ERR_OK) {
+        test4_ok = true;
+        usb_cdc_printf("[CRYPTO] 4. PIN Flash State: %s (retries=%u/%u) -> PASS\r\n",
+                       pin_set ? "SET" : "UNSET",
+                       (unsigned int)pin_retries,
+                       (unsigned int)CRYPTO_PIN_MAX_RETRIES);
+    } else {
+        usb_cdc_print("[CRYPTO] 4. PIN Flash State: FAIL\r\n");
+    }
+    app_cli_pump_usb(bsp, 2U);
+
+    usb_cdc_printf("[CRYPTO] Tong ket ClientPIN HAL: %s\r\n",
+                   (test1_ok && test2_ok && test3_ok && test4_ok) ? "ALL 4/4 PASS" : "HAS FAILURE");
+
+    (void)memset(priv_a, 0, sizeof(priv_a));
+    (void)memset(priv_b, 0, sizeof(priv_b));
+    (void)memset(sec_ab, 0, sizeof(sec_ab));
+    (void)memset(sec_ba, 0, sizeof(sec_ba));
+    (void)memset(sec_bad, 0, sizeof(sec_bad));
+    (void)memset(aes_pt, 0, sizeof(aes_pt));
+    (void)memset(aes_ct, 0, sizeof(aes_ct));
+    (void)memset(aes_dec, 0, sizeof(aes_dec));
+}
+
+/**
  * @brief Thực thi một dòng lệnh nhận từ USB CDC Serial Terminal.
  * @param[in] crypto   Hợp đồng mật mã `crypto_if_t` để truy vấn trạng thái SE/Baseline.
  * @param[in] i2c_bus  Hợp đồng bus `I2C0` cho các lệnh quét/kiểm tra phần cứng.
@@ -520,15 +683,22 @@ static void app_cli_execute_line(
     }
 
     if (strcmp(cmd_line, "help") == 0) {
-        usb_cdc_print("Lenh ho tro: help | status | i2c_scan | se_info | se_rng | se_counter | oled_test\r\n");
+        usb_cdc_print("Lenh ho tro: help | status | i2c_scan | se_info | se_rng | se_counter | oled_test | crypto_test\r\n");
     } else if (strcmp(cmd_line, "status") == 0) {
         bool mounted = usb_composite_is_mounted();
         bool hw_se = crypto->is_hardware_se_active();
-        usb_cdc_printf("USB=%s | OLED=%s | SE=%s | Crypto=%s\r\n",
+        bool pin_set = false;
+        uint8_t pin_retries = CRYPTO_PIN_MAX_RETRIES;
+        if (crypto->pin_get_state != NULL) {
+            (void)crypto->pin_get_state(&pin_set, &pin_retries, NULL);
+        }
+        usb_cdc_printf("USB=%s | OLED=%s | SE=%s | Crypto=%s | PIN=%s(retries=%u)\r\n",
                        mounted ? "MOUNTED" : "NOT_MOUNTED",
                        s_oled_ready ? "READY(0x3C)" : "ABSENT",
                        s_se_dev.initialized ? "DETECTED(0x60)" : "ABSENT",
-                       hw_se ? "ATECC608B_ACTIVE" : "RP2350_BASELINE_FLASH");
+                       hw_se ? "ATECC608B_ACTIVE" : "RP2350_BASELINE_FLASH",
+                       pin_set ? "SET" : "UNSET",
+                       (unsigned int)pin_retries);
     } else if (strcmp(cmd_line, "i2c_scan") == 0) {
         app_cli_cmd_i2c_scan(i2c_bus, bsp);
     } else if (strcmp(cmd_line, "se_info") == 0) {
@@ -537,6 +707,8 @@ static void app_cli_execute_line(
         app_cli_cmd_se_rng(i2c_bus, bsp);
     } else if (strcmp(cmd_line, "se_counter") == 0) {
         app_cli_cmd_se_counter(i2c_bus, bsp);
+    } else if (strcmp(cmd_line, "crypto_test") == 0) {
+        app_cli_cmd_crypto_test(crypto, bsp);
     } else if (strcmp(cmd_line, "oled_test") == 0) {
         if (!s_oled_ready) {
             if (ssd1306_init(&s_oled_dev, i2c_bus, SSD1306_I2C_ADDR) == APP_ERR_OK) {

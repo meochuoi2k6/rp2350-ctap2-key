@@ -15,7 +15,9 @@
 #include "hardware/regs/addressmap.h"
 
 #include "mbedtls/ecp.h"
+#include "mbedtls/ecdh.h"
 #include "mbedtls/ecdsa.h"
+#include "mbedtls/aes.h"
 #include "mbedtls/platform_util.h"
 
 /*--------------------------------------------------------------------
@@ -36,7 +38,9 @@
 
 /** @brief Chữ ký nhận dạng đầu vùng nhớ ("FIDO") và phiên bản định dạng dữ liệu Flash */
 #define CRYPTO_STORE_MAGIC              (0x4649444FUL)
-#define CRYPTO_STORE_VERSION            (1U)
+/* Đổi layout thêm 20 byte PIN (pin_set, pin_retries, pin_pad, pin_hash) -> tăng từ 1U lên 2U
+ * để bảng Flash v1 cũ tự khởi tạo lại sạch sẽ thay vì đọc nhầm byte rác. */
+#define CRYPTO_STORE_VERSION            (2U)
 
 /** @brief Kích thước vùng xóa: 2 sectors cuối cùng trên QSPI Flash (2 * 4096 = 8192 bytes) */
 #define CRYPTO_FLASH_ERASE_SIZE         (2U * (uint32_t)FLASH_SECTOR_SIZE)
@@ -44,7 +48,7 @@
 /** @brief Địa chỉ offset bắt đầu của vùng lưu trữ ở cuối QSPI Flash 4 MB của Pico 2 */
 #define CRYPTO_FLASH_OFFSET             ((uint32_t)PICO_FLASH_SIZE_BYTES - CRYPTO_FLASH_ERASE_SIZE)
 
-/** @brief Kích thước vùng ghi thực tế: 19 pages (4864 bytes >= 4616B), bội số FLASH_PAGE_SIZE (256B) */
+/** @brief Kích thước vùng ghi thực tế: 19 pages (4864 bytes >= 4636B), bội số FLASH_PAGE_SIZE (256B) */
 #define CRYPTO_FLASH_PROG_SIZE          (19U * (uint32_t)FLASH_PAGE_SIZE)
 
 /** @brief Kích thước Nonce, Tag và Credential ID cho cơ chế Non-Resident Key Wrapping (16B + 16B = 32B) */
@@ -84,15 +88,19 @@ typedef struct {
 } crypto_rk_slot_t;
 
 /**
- * @brief Cấu trúc toàn bộ vùng lưu trữ bền vững ánh xạ lên 2 sector cuối của QSPI Flash (4616 bytes).
+ * @brief Cấu trúc toàn bộ vùng lưu trữ bền vững ánh xạ lên 2 sector cuối của QSPI Flash (4636 bytes).
  */
 typedef struct {
     uint32_t         magic;                                   /**< Hằng số nhận dạng 0x4649444FUL */
-    uint32_t         version;                                 /**< Phiên bản định dạng dữ liệu */
+    uint32_t         version;                                 /**< Phiên bản định dạng dữ liệu (v2 có ClientPIN) */
     uint32_t         sign_count;                              /**< Bộ đếm đơn điệu chống nhân bản khóa */
     uint32_t         reserved;                                /**< Dự phòng căn chỉnh 4-byte */
     uint8_t          master_secret[CRYPTO_MASTER_SECRET_SIZE];/**< Khóa gốc cho HMAC Key Wrapping */
     crypto_rk_slot_t rk_slots[CRYPTO_MAX_RK_SLOTS];           /**< 14 khe lưu Resident Keys */
+    uint8_t          pin_set;                                 /**< 1U nếu đã đặt ClientPIN, 0U nếu chưa đặt */
+    uint8_t          pin_retries;                             /**< Số lần thử PIN còn lại (0..CRYPTO_PIN_MAX_RETRIES) */
+    uint8_t          pin_pad[2];                              /**< Byte đệm căn chỉnh 4-byte */
+    uint8_t          pin_hash[CRYPTO_PIN_HASH_SIZE];          /**< LEFT(SHA-256(PIN), 16) theo CTAP 2.0 pinProtocol=1 */
     uint8_t          checksum[CRYPTO_SHA256_DIGEST_SIZE];     /**< SHA-256 kiểm tra toàn vẹn các trường phía trên */
 } crypto_flash_store_t;
 
@@ -534,7 +542,7 @@ static void crypto_fill_record_from_slot(
 
 
 /*--------------------------------------------------------------------
- * 3. TRIỂN KHAI 10 HÀM HỢP ĐỒNG crypto_if_t & HÀM XUẤT GIAO DIỆN
+ * 3. TRIỂN KHAI 15 HÀM HỢP ĐỒNG crypto_if_t & HÀM XUẤT GIAO DIỆN
  *--------------------------------------------------------------------*/
 
 /**
@@ -542,10 +550,11 @@ static void crypto_fill_record_from_slot(
  *
  * @details
  * - Nạp `crypto_flash_store_t` từ 2 sector cuối Flash vào `s_store` (SRAM).
- * - Đối chiếu `magic` (`0x4649444FUL`), `version` (`1U`) và mã băm SHA-256 `checksum` bằng
+ * - Đối chiếu `magic` (`0x4649444FUL`), `version` (`2U`) và mã băm SHA-256 `checksum` bằng
  *   so sánh thời gian hằng `crypto_const_time_eq()`.
- * - Nếu Flash còn trắng (lần chạy đầu) hoặc dữ liệu hỏng, hàm tự khởi tạo kho mới, sinh
- *   `master_secret` 32-byte từ Hardware TRNG, đặt `sign_count = 0U` và ghi xuống Flash.
+ * - Nếu Flash còn trắng (lần chạy đầu), khác phiên bản layout (`v1 -> v2`) hoặc dữ liệu hỏng,
+ *   hàm tự khởi tạo kho mới, sinh `master_secret` 32-byte từ Hardware TRNG, đặt `sign_count = 0U`,
+ *   `pin_set = 0U`, `pin_retries = CRYPTO_PIN_MAX_RETRIES (8U)` và ghi xuống Flash.
  *
  * @return app_err_t `APP_ERR_OK` nếu sẵn sàng hoạt động, `APP_ERR_CRYPTO` nếu lỗi TRNG/Flash.
  */
@@ -575,6 +584,8 @@ static app_err_t crypto_hal_init(void) {
         s_store.magic = CRYPTO_STORE_MAGIC;
         s_store.version = CRYPTO_STORE_VERSION;
         s_store.sign_count = 0U;
+        s_store.pin_set = 0U;
+        s_store.pin_retries = CRYPTO_PIN_MAX_RETRIES;
 
         err = crypto_hal_random_bytes(s_store.master_secret, CRYPTO_MASTER_SECRET_SIZE);
         if (err != APP_ERR_OK) {
@@ -842,13 +853,15 @@ static app_err_t crypto_hal_next_sign_count(uint32_t *out_count) {
 }
 
 /**
- * @brief Xóa toàn bộ Resident Keys, đặt lại `sign_count = 0U` và xoay vòng `master_secret`.
+ * @brief Xóa toàn bộ Resident Keys, xóa ClientPIN, đặt lại `sign_count = 0U` và xoay vòng `master_secret`.
  *
  * @details
  * - Sinh `new_secret` (32 bytes) bằng TRNG trước khi chạm vào `s_store` để tránh cấp phát bản sao
  *   `crypto_flash_store_t` (4.6 KB) lên stack (vì stack mặc định của RP2350 chỉ có 2 KB).
+ * - Đặt lại `pin_set = 0U`, `pin_retries = CRYPTO_PIN_MAX_RETRIES (8U)` và xóa sạch `pin_hash`
+ *   theo đúng đặc tả `authenticatorReset (0x07)`.
  * - Khi xoay vòng `master_secret` mới, toàn bộ các khóa Non-Resident Key Wrapping cũ lập tức bị
- *   vô hiệu hóa hoàn toàn đúng theo đặc tả `authenticatorReset (0x07)`.
+ *   vô hiệu hóa hoàn toàn.
  * - Nếu `crypto_store_save()` thất bại trước khi ghi Flash, gọi `crypto_store_load_from_flash()`
  *   để khôi phục bản hợp lệ trước đó từ QSPI Flash.
  *
@@ -870,6 +883,9 @@ static app_err_t crypto_hal_reset_all_credentials(void) {
 
     mbedtls_platform_zeroize(s_store.rk_slots, sizeof(s_store.rk_slots));
     s_store.sign_count = 0U;
+    s_store.pin_set = 0U;
+    s_store.pin_retries = CRYPTO_PIN_MAX_RETRIES;
+    mbedtls_platform_zeroize(s_store.pin_hash, sizeof(s_store.pin_hash));
     (void)memcpy(s_store.master_secret, new_secret, CRYPTO_MASTER_SECRET_SIZE);
     mbedtls_platform_zeroize(new_secret, sizeof(new_secret));
 
@@ -1233,50 +1249,180 @@ static app_err_t crypto_hal_sign_with_credential(
 }
 
 /*--------------------------------------------------------------------
- * PHẦN MỞ RỘNG CLIENTPIN (0x06) — KHUNG STUB TẠM CHO BƯỚC P1.2 & P1.3
+ * PHẦN MỞ RỘNG CLIENTPIN (0x06) — ECDH P-256, AES-256-CBC & PIN FLASH v2
  *--------------------------------------------------------------------*/
 
 /**
- * @brief [TODO P1.2] Sinh cặp khóa tạm ECDH P-256 phục vụ `getKeyAgreement (0x02)`.
- * @param[out] out_priv      Bộ đệm 32 bytes nhận khóa bí mật.
- * @param[out] out_pubkey_xy Bộ đệm 64 bytes nhận khóa công khai `X || Y`.
- * @return app_err_t Tạm trả `APP_ERR_NOT_READY` cho tới khi hoàn thiện Bước P1.2.
+ * @brief Sinh cặp khóa tạm `ECDH P-256` phục vụ lệnh `getKeyAgreement (0x02)` trong `ClientPIN`.
+ *
+ * @details
+ * - Sử dụng `mbedtls_ecdh_gen_public()` kết hợp nguồn entropy phần cứng `crypto_mbedtls_rng` để sinh
+ *   cặp khóa `(d, Q = d * G)` hợp lệ trên đường cong chuẩn `SECP256R1`.
+ * - Kiểm tra điểm công khai khác điểm vô cực (`mbedtls_ecp_is_zero(&q_pt) == 0`) trước khi xuất
+ *   tọa độ Big-Endian `d (32B)` và `X (32B) || Y (32B)`.
+ * - Tuân thủ `MISRA-C:2012 Rule 15.1`: không dùng `goto`; mọi đường lỗi đều xóa trắng bộ đệm
+ *   đầu ra và giải phóng toàn bộ ngữ cảnh `mbedTLS` trước khi thoát hàm.
+ *
+ * @param[out] out_priv      Bộ đệm 32 bytes nhận khóa bí mật tạm `d`.
+ * @param[out] out_pubkey_xy Bộ đệm 64 bytes nhận khóa công khai `X [0..31] || Y [32..63]`.
+ * @return app_err_t `APP_ERR_OK` nếu sinh khóa thành công, `APP_ERR_INVALID_PARAM` hoặc `APP_ERR_CRYPTO` nếu lỗi.
  */
 static app_err_t crypto_hal_ecdh_keygen(
     uint8_t out_priv[CRYPTO_P256_PRIVKEY_SIZE],
     uint8_t out_pubkey_xy[CRYPTO_P256_PUBKEY_SIZE])
 {
-    (void)out_priv;
-    (void)out_pubkey_xy;
-    return APP_ERR_NOT_READY;
+    mbedtls_ecp_group grp;
+    mbedtls_mpi d_mpi;
+    mbedtls_ecp_point q_pt;
+    int mbed_rc = 0;
+    app_err_t err = APP_ERR_CRYPTO;
+
+    if ((out_priv == NULL) || (out_pubkey_xy == NULL)) {
+        return APP_ERR_INVALID_PARAM;
+    }
+
+    mbedtls_ecp_group_init(&grp);
+    mbedtls_mpi_init(&d_mpi);
+    mbedtls_ecp_point_init(&q_pt);
+
+    mbed_rc = mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_SECP256R1);
+    if (mbed_rc == 0) {
+        mbed_rc = mbedtls_ecdh_gen_public(&grp, &d_mpi, &q_pt, &crypto_mbedtls_rng, NULL);
+    }
+    if ((mbed_rc == 0) && (mbedtls_ecp_is_zero(&q_pt) != 0)) {
+        mbed_rc = MBEDTLS_ERR_ECP_INVALID_KEY;
+    }
+    if (mbed_rc == 0) {
+        mbed_rc = mbedtls_mpi_write_binary(&d_mpi, out_priv, CRYPTO_P256_PRIVKEY_SIZE);
+    }
+    if (mbed_rc == 0) {
+        mbed_rc = mbedtls_mpi_write_binary(&q_pt.X, out_pubkey_xy, CRYPTO_P256_COORD_SIZE);
+    }
+    if (mbed_rc == 0) {
+        mbed_rc = mbedtls_mpi_write_binary(&q_pt.Y,
+                                           &out_pubkey_xy[CRYPTO_P256_COORD_SIZE],
+                                           CRYPTO_P256_COORD_SIZE);
+    }
+
+    if (mbed_rc == 0) {
+        err = APP_ERR_OK;
+    } else {
+        mbedtls_platform_zeroize(out_priv, CRYPTO_P256_PRIVKEY_SIZE);
+        mbedtls_platform_zeroize(out_pubkey_xy, CRYPTO_P256_PUBKEY_SIZE);
+    }
+
+    mbedtls_ecp_point_free(&q_pt);
+    mbedtls_mpi_free(&d_mpi);
+    mbedtls_ecp_group_free(&grp);
+    return err;
 }
 
 /**
- * @brief [TODO P1.2] Tính `sharedSecret = SHA-256(ECDH_X(priv, peer_pubkey_xy))`.
- * @param[in]  priv              Khóa bí mật tạm 32 bytes.
- * @param[in]  peer_pubkey_xy    Khóa công khai 64 bytes từ Host.
+ * @brief Tính khóa dùng chung `sharedSecret = SHA-256(ECDH_X(priv, peer_pubkey_xy))` theo `pinProtocol = 1`.
+ *
+ * @details
+ * - Kiểm tra `mbedtls_ecp_check_privkey()` cho khóa bí mật `priv` và BẮT BUỘC gọi
+ *   `mbedtls_ecp_check_pubkey(&grp, &peer_pt)` trước khi nhân điểm nhằm chống tấn công đường cong
+ *   không hợp lệ (**Invalid-Curve Attack**), trả về `APP_ERR_INVALID_PARAM` nếu điểm công khai sai.
+ * - Truyền `&crypto_mbedtls_rng` vào `mbedtls_ecdh_compute_shared()` để kích hoạt kỹ thuật blinding
+ *   tọa độ chiếu chống tấn công kênh kề công suất.
+ * - Theo đặc tả CTAP 2.0 `pinProtocol = 1`, chỉ xuất tọa độ `X` (32B Big-Endian) của điểm chung rồi
+ *   băm qua phần cứng `RP2350 SHA-256` thành `sharedSecret` 32B, cuối cùng xóa trắng `z_buf` khỏi stack.
+ *
+ * @param[in]  priv              Khóa bí mật tạm 32 bytes của thiết bị.
+ * @param[in]  peer_pubkey_xy    Khóa công khai 64 bytes (`X || Y`) từ Host (`keyAgreement`).
  * @param[out] out_shared_secret Bộ đệm 32 bytes nhận `sharedSecret`.
- * @return app_err_t Tạm trả `APP_ERR_NOT_READY` cho tới khi hoàn thiện Bước P1.2.
+ * @return app_err_t `APP_ERR_OK` nếu hợp lệ, `APP_ERR_INVALID_PARAM` nếu điểm công khai sai,
+ *                   hoặc `APP_ERR_CRYPTO` nếu lỗi tính toán ECDH/SHA-256.
  */
 static app_err_t crypto_hal_ecdh_shared_secret(
     const uint8_t priv[CRYPTO_P256_PRIVKEY_SIZE],
     const uint8_t peer_pubkey_xy[CRYPTO_P256_PUBKEY_SIZE],
     uint8_t out_shared_secret[CRYPTO_SHA256_DIGEST_SIZE])
 {
-    (void)priv;
-    (void)peer_pubkey_xy;
-    (void)out_shared_secret;
-    return APP_ERR_NOT_READY;
+    mbedtls_ecp_group grp;
+    mbedtls_ecp_point peer_pt;
+    mbedtls_mpi d_mpi;
+    mbedtls_mpi z_mpi;
+    uint8_t z_buf[CRYPTO_P256_COORD_SIZE];
+    int mbed_rc = 0;
+    bool pubkey_invalid = false;
+    app_err_t err = APP_ERR_CRYPTO;
+
+    if ((priv == NULL) || (peer_pubkey_xy == NULL) || (out_shared_secret == NULL)) {
+        return APP_ERR_INVALID_PARAM;
+    }
+
+    (void)memset(z_buf, 0, sizeof(z_buf));
+    mbedtls_ecp_group_init(&grp);
+    mbedtls_ecp_point_init(&peer_pt);
+    mbedtls_mpi_init(&d_mpi);
+    mbedtls_mpi_init(&z_mpi);
+
+    mbed_rc = mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_SECP256R1);
+    if (mbed_rc == 0) {
+        mbed_rc = mbedtls_mpi_read_binary(&d_mpi, priv, CRYPTO_P256_PRIVKEY_SIZE);
+    }
+    if (mbed_rc == 0) {
+        mbed_rc = mbedtls_ecp_check_privkey(&grp, &d_mpi);
+    }
+    if (mbed_rc == 0) {
+        mbed_rc = mbedtls_mpi_read_binary(&peer_pt.X, peer_pubkey_xy, CRYPTO_P256_COORD_SIZE);
+    }
+    if (mbed_rc == 0) {
+        mbed_rc = mbedtls_mpi_read_binary(&peer_pt.Y,
+                                          &peer_pubkey_xy[CRYPTO_P256_COORD_SIZE],
+                                          CRYPTO_P256_COORD_SIZE);
+    }
+    if (mbed_rc == 0) {
+        mbed_rc = mbedtls_mpi_lset(&peer_pt.Z, 1);
+    }
+    if (mbed_rc == 0) {
+        /* Kiểm tra điểm công khai của Host thực sự thuộc SECP256R1 để chống Invalid-Curve Attack */
+        mbed_rc = mbedtls_ecp_check_pubkey(&grp, &peer_pt);
+        if (mbed_rc != 0) {
+            pubkey_invalid = true;
+        }
+    }
+    if (mbed_rc == 0) {
+        mbed_rc = mbedtls_ecdh_compute_shared(&grp, &z_mpi, &peer_pt, &d_mpi,
+                                              &crypto_mbedtls_rng, NULL);
+    }
+    if (mbed_rc == 0) {
+        mbed_rc = mbedtls_mpi_write_binary(&z_mpi, z_buf, CRYPTO_P256_COORD_SIZE);
+    }
+    if (mbed_rc == 0) {
+        err = crypto_hal_sha256(z_buf, sizeof(z_buf), out_shared_secret);
+    }
+
+    if ((err != APP_ERR_OK) && pubkey_invalid) {
+        err = APP_ERR_INVALID_PARAM;
+    }
+
+    mbedtls_platform_zeroize(z_buf, sizeof(z_buf));
+    mbedtls_mpi_free(&z_mpi);
+    mbedtls_mpi_free(&d_mpi);
+    mbedtls_ecp_point_free(&peer_pt);
+    mbedtls_ecp_group_free(&grp);
+    return err;
 }
 
 /**
- * @brief [TODO P1.2] Mã hóa/giải mã AES-256-CBC với IV = 0x00*16 (pinProtocol = 1).
- * @param[in]  key      Khóa AES-256 32 bytes.
- * @param[in]  encrypt  `true` để mã hóa, `false` để giải mã.
- * @param[in]  in_data  Dữ liệu đầu vào (bội số 16 bytes).
- * @param[in]  len      Độ dài dữ liệu (bytes).
- * @param[out] out_data Bộ đệm nhận kết quả.
- * @return app_err_t Tạm trả `APP_ERR_NOT_READY` cho tới khi hoàn thiện Bước P1.2.
+ * @brief Mã hóa hoặc giải mã `AES-256-CBC` với `IV = 16 bytes 0x00` chuẩn CTAP 2.0 `pinProtocol = 1`.
+ *
+ * @details
+ * - Đặc tả CTAP 2.0 `pinProtocol = 1` không đệm PKCS#7 nên độ dài `len` bắt buộc là bội số dương của
+ *   `16 bytes` (`CRYPTO_AES_BLOCK_SIZE`).
+ * - Hàm luôn tạo mảng cục bộ `iv[16]` bằng 0 cho mỗi lần gọi vì `mbedtls_aes_crypt_cbc()` sẽ cập nhật
+ *   trực tiếp vector `iv` theo từng khối CBC; sau khi xong luôn xóa sạch `iv` và giải phóng `aes_ctx`.
+ *
+ * @param[in]  key      Khóa đối xứng AES-256 (32 bytes, thường là `sharedSecret`).
+ * @param[in]  encrypt  `true` để mã hóa (Encrypt), `false` để giải mã (Decrypt).
+ * @param[in]  in_data  Dữ liệu đầu vào (độ dài `len` là bội số dương của `16U`).
+ * @param[in]  len      Kích thước dữ liệu tính bằng bytes.
+ * @param[out] out_data Bộ đệm đầu ra kích thước tối thiểu `len` bytes.
+ * @return app_err_t `APP_ERR_OK` nếu thành công, `APP_ERR_INVALID_PARAM` nếu tham số/độ dài sai,
+ *                   hoặc `APP_ERR_CRYPTO` nếu lỗi thư viện AES.
  */
 static app_err_t crypto_hal_aes256_cbc_crypt(
     const uint8_t key[CRYPTO_AES256_KEY_SIZE],
@@ -1285,48 +1431,127 @@ static app_err_t crypto_hal_aes256_cbc_crypt(
     size_t len,
     uint8_t *out_data)
 {
-    (void)key;
-    (void)encrypt;
-    (void)in_data;
-    (void)len;
-    (void)out_data;
-    return APP_ERR_NOT_READY;
+    mbedtls_aes_context aes_ctx;
+    uint8_t iv[CRYPTO_AES_BLOCK_SIZE];
+    int mbed_rc = 0;
+    app_err_t err = APP_ERR_CRYPTO;
+
+    if ((key == NULL) || (in_data == NULL) || (out_data == NULL) ||
+        (len == 0U) || ((len % CRYPTO_AES_BLOCK_SIZE) != 0U)) {
+        return APP_ERR_INVALID_PARAM;
+    }
+
+    (void)memset(iv, 0, sizeof(iv));
+    mbedtls_aes_init(&aes_ctx);
+
+    if (encrypt) {
+        mbed_rc = mbedtls_aes_setkey_enc(&aes_ctx, key, (unsigned int)(CRYPTO_AES256_KEY_SIZE * 8U));
+    } else {
+        mbed_rc = mbedtls_aes_setkey_dec(&aes_ctx, key, (unsigned int)(CRYPTO_AES256_KEY_SIZE * 8U));
+    }
+
+    if (mbed_rc == 0) {
+        int aes_mode = encrypt ? MBEDTLS_AES_ENCRYPT : MBEDTLS_AES_DECRYPT;
+        mbed_rc = mbedtls_aes_crypt_cbc(&aes_ctx, aes_mode, len, iv, in_data, out_data);
+    }
+
+    if (mbed_rc == 0) {
+        err = APP_ERR_OK;
+    }
+
+    mbedtls_platform_zeroize(iv, sizeof(iv));
+    mbedtls_aes_free(&aes_ctx);
+    return err;
 }
 
 /**
- * @brief [TODO P1.3] Đọc trạng thái PIN đã lưu trong cấu trúc QSPI Flash `s_store`.
- * @param[out] out_pin_set  Nhận cờ đã đặt PIN hay chưa.
- * @param[out] out_retries  Nhận số lần thử còn lại.
- * @param[out] out_pin_hash Nhận `LEFT(SHA-256(PIN), 16)`.
- * @return app_err_t Tạm trả `APP_ERR_NOT_READY` cho tới khi hoàn thiện Bước P1.3.
+ * @brief Đọc trạng thái ClientPIN hiện tại đã lưu bền vững trong vùng nhớ QSPI Flash `s_store`.
+ *
+ * @param[out] out_pin_set  Nhận `true` nếu thiết bị đã đặt PIN, `false` nếu chưa đặt PIN.
+ * @param[out] out_retries  Nhận số lần thử PIN còn lại (`0..CRYPTO_PIN_MAX_RETRIES`, có thể `NULL`).
+ * @param[out] out_pin_hash Bộ đệm 16 bytes nhận `LEFT(SHA-256(PIN), 16)` (có thể `NULL`).
+ * @return app_err_t `APP_ERR_OK` nếu thành công, `APP_ERR_NOT_READY` nếu HAL chưa khởi tạo,
+ *                   `APP_ERR_INVALID_PARAM` nếu `out_pin_set == NULL`.
  */
 static app_err_t crypto_hal_pin_get_state(
     bool *out_pin_set,
     uint8_t *out_retries,
     uint8_t out_pin_hash[CRYPTO_PIN_HASH_SIZE])
 {
-    (void)out_pin_set;
-    (void)out_retries;
-    (void)out_pin_hash;
-    return APP_ERR_NOT_READY;
+    if (!s_initialized) {
+        return APP_ERR_NOT_READY;
+    }
+    if (out_pin_set == NULL) {
+        return APP_ERR_INVALID_PARAM;
+    }
+
+    *out_pin_set = (s_store.pin_set != 0U);
+    if (out_retries != NULL) {
+        *out_retries = s_store.pin_retries;
+    }
+    if (out_pin_hash != NULL) {
+        (void)memcpy(out_pin_hash, s_store.pin_hash, CRYPTO_PIN_HASH_SIZE);
+    }
+
+    return APP_ERR_OK;
 }
 
 /**
- * @brief [TODO P1.3] Cập nhật trạng thái PIN vào `s_store` và ghi bền vững xuống Flash.
- * @param[in] pin_set  Cờ đã đặt PIN.
- * @param[in] retries  Số lần thử còn lại.
- * @param[in] pin_hash Mảng 16 bytes `LEFT(SHA-256(PIN), 16)`.
- * @return app_err_t Tạm trả `APP_ERR_NOT_READY` cho tới khi hoàn thiện Bước P1.3.
+ * @brief Cập nhật trạng thái ClientPIN (`pin_set`, `retries`, `pin_hash[16]`) vào `s_store` và ghi Flash.
+ *
+ * @details
+ * - Kiểm tra `retries <= CRYPTO_PIN_MAX_RETRIES (8U)` và từ chối bật `pin_set = true` lần đầu mà
+ *   truyền `pin_hash == NULL`.
+ * - Lưu bản sao dự phòng gọn nhẹ 18 bytes (`prev_pin_set`, `prev_retries`, `prev_pin_hash[16]`) trên
+ *   stack để khôi phục đồng bộ `s_store` nếu thao tác ghi Flash `crypto_store_save()` thất bại, tránh
+ *   cấp phát bản sao toàn bộ struct 4.6 KB lên stack; cuối hàm xóa trắng bản sao dự phòng trên stack.
+ *
+ * @param[in] pin_set  `true` nếu đã thiết lập PIN; `false` để xóa PIN về trạng thái xuất xưởng.
+ * @param[in] retries  Số lần thử PIN còn lại (`<= CRYPTO_PIN_MAX_RETRIES`).
+ * @param[in] pin_hash Mảng 16 bytes `LEFT(SHA-256(PIN), 16)` (hoặc `NULL` khi giữ nguyên/xóa PIN).
+ * @return app_err_t `APP_ERR_OK` nếu ghi Flash thành công, hoặc mã lỗi `app_err_t` nếu tham số/Flash lỗi.
  */
 static app_err_t crypto_hal_pin_set_state(
     bool pin_set,
     uint8_t retries,
     const uint8_t pin_hash[CRYPTO_PIN_HASH_SIZE])
 {
-    (void)pin_set;
-    (void)retries;
-    (void)pin_hash;
-    return APP_ERR_NOT_READY;
+    uint8_t prev_pin_set = 0U;
+    uint8_t prev_retries = 0U;
+    uint8_t prev_pin_hash[CRYPTO_PIN_HASH_SIZE];
+    app_err_t err = APP_ERR_OK;
+
+    if (!s_initialized) {
+        return APP_ERR_NOT_READY;
+    }
+    if ((retries > CRYPTO_PIN_MAX_RETRIES) ||
+        (pin_set && (s_store.pin_set == 0U) && (pin_hash == NULL))) {
+        return APP_ERR_INVALID_PARAM;
+    }
+
+    prev_pin_set = s_store.pin_set;
+    prev_retries = s_store.pin_retries;
+    (void)memcpy(prev_pin_hash, s_store.pin_hash, CRYPTO_PIN_HASH_SIZE);
+
+    s_store.pin_set = pin_set ? 1U : 0U;
+    s_store.pin_retries = retries;
+    if (!pin_set) {
+        mbedtls_platform_zeroize(s_store.pin_hash, sizeof(s_store.pin_hash));
+    } else if (pin_hash != NULL) {
+        (void)memcpy(s_store.pin_hash, pin_hash, CRYPTO_PIN_HASH_SIZE);
+    } else {
+        /* Giữ nguyên pin_hash hiện có khi chỉ cập nhật lại bộ đếm retries */
+    }
+
+    err = crypto_store_save();
+    if (err != APP_ERR_OK) {
+        s_store.pin_set = prev_pin_set;
+        s_store.pin_retries = prev_retries;
+        (void)memcpy(s_store.pin_hash, prev_pin_hash, CRYPTO_PIN_HASH_SIZE);
+    }
+
+    mbedtls_platform_zeroize(prev_pin_hash, sizeof(prev_pin_hash));
+    return err;
 }
 
 /*--------------------------------------------------------------------
