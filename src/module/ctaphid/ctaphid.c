@@ -29,6 +29,13 @@
  * 1. CAC HAM HO TRO BIG-ENDIAN VA KICH THUOC
  * ========================================================= */
 
+/**
+ * @brief Ghep 4 byte thanh uint32_t Big-Endian.
+ * @param[in] data Con tro toi it nhat 4 byte dau vao.
+ * @return uint32_t Gia tri 32-bit duoc giai ma.
+ * @details
+ * Doc tung byte de khong phu thuoc endian CPU va tranh cast uint8_t* sang uint32_t* (Rule 11.3). Caller bao dam mang co it nhat 4 byte (Rule 18.1).
+ */
 static uint32_t ctaphid_read_u32_be(const uint8_t *data)
 {
     uint32_t value;
@@ -42,6 +49,13 @@ static uint32_t ctaphid_read_u32_be(const uint8_t *data)
 }
 
 
+/**
+ * @brief Ghep 2 byte thanh uint16_t Big-Endian.
+ * @param[in] data Con tro toi it nhat 2 byte dau vao.
+ * @return uint16_t Gia tri 16-bit duoc giai ma.
+ * @details
+ * BCNT dung byte cao truoc byte thap; phep dich/OR thuc hien tren kieu unsigned (Rule 10.1). Caller bao dam mang co it nhat 2 byte.
+ */
 static uint16_t ctaphid_read_u16_be(const uint8_t *data)
 {
     uint16_t value;
@@ -53,6 +67,13 @@ static uint16_t ctaphid_read_u16_be(const uint8_t *data)
 }
 
 
+/**
+ * @brief Ghi uint32_t thanh 4 byte Big-Endian.
+ * @param[out] data Bo dem dau ra co it nhat 4 byte.
+ * @param[in] value Gia tri 32-bit can tach.
+ * @details
+ * Ghi tung byte bang shift/mask, khong cast con tro khong can chinh (Rule 11.3). Cast ve uint8_t sau mask la narrowing co chu y (Rule 10.3).
+ */
 static void ctaphid_write_u32_be(uint8_t *data, uint32_t value)
 {
     data[0] = (uint8_t)((value >> 24U) & 0xFFU);
@@ -62,6 +83,14 @@ static void ctaphid_write_u32_be(uint8_t *data, uint32_t value)
 }
 
 
+/**
+ * @brief Tra ve gia tri nho hon trong hai uint16_t.
+ * @param[in] left Gia tri thu nhat.
+ * @param[in] right Gia tri thu hai.
+ * @return uint16_t Gia tri nho hon.
+ * @details
+ * Dung gioi han payload moi report theo kich thuoc initialization/continuation packet; khong thay doi dau vao.
+ */
 static uint16_t ctaphid_min_u16(uint16_t left, uint16_t right)
 {
     return (left < right) ? left : right;
@@ -72,6 +101,13 @@ static uint16_t ctaphid_min_u16(uint16_t left, uint16_t right)
  * 2. KIEM TRA CONTEXT VA RESET TRANG THAI NHAN
  * ========================================================= */
 
+/**
+ * @brief Kiem tra context va dependency CTAPHID.
+ * @param[in] ctx Context can kiem tra; NULL la khong hop le.
+ * @return bool true neu context va cac callback bat buoc hop le; nguoc lai false.
+ * @details
+ * Kiem tra pointer va callback bang so sanh NULL truoc khi cac ham khac dereference; bieu thuc dieu kien co kieu bool ro rang (Rule 14.4).
+ */
 static bool ctaphid_context_is_valid(const ctaphid_ctx_t *ctx)
 {
     bool valid;
@@ -90,6 +126,12 @@ static bool ctaphid_context_is_valid(const ctaphid_ctx_t *ctx)
 }
 
 
+/**
+ * @brief Reset cac truong RX va dua state ve IDLE.
+ * @param[in,out] ctx Context co cac truong RX can reset.
+ * @details
+ * Xoa CID, command, BCNT, sequence va timestamp de packet cu khong anh huong transaction ke tiep.
+ */
 static void ctaphid_clear_rx_state(ctaphid_ctx_t *ctx)
 {
     ctx->state = CTAPHID_STATE_IDLE;
@@ -106,6 +148,17 @@ static void ctaphid_clear_rx_state(ctaphid_ctx_t *ctx)
  * 3. TAO VA GUI THONG DIEP CTAPHID
  * ========================================================= */
 
+/**
+ * @brief Khoi tao mot response TX non-blocking.
+ * @param[in,out] ctx Context co queue TX va USB interface da khoi tao.
+ * @param[in] cid Channel ID cua response.
+ * @param[in] cmd Ma command CTAPHID.
+ * @param[in] payload Con tro doc payload; NULL chi hop le khi payload_len=0.
+ * @param[in] payload_len So byte payload, toi da CTAPHID_MAX_MESSAGE_SIZE.
+ * @return app_err_t APP_ERR_OK neu TX duoc khoi tao; APP_ERR_BUSY neu TX active; APP_ERR_INVALID_PARAM neu tham so sai.
+ * @details
+ * Kiem tra length va pointer truoc memcpy (Rule 18.1). payload NULL chi hop le khi length bang 0; payload duoc copy vao buffer tinh cua context.
+ */
 static app_err_t ctaphid_start_tx(
     ctaphid_ctx_t *ctx,
     uint32_t cid,
@@ -150,6 +203,15 @@ static app_err_t ctaphid_start_tx(
 }
 
 
+/**
+ * @brief Tao response CTAPHID ERROR mot byte.
+ * @param[in,out] ctx Context dung tao va gui response.
+ * @param[in] cid Channel ID nhan response loi.
+ * @param[in] error_code Ma loi CTAPHID dua vao payload.
+ * @return app_err_t APP_ERR_OK hoac ma loi tu ctaphid_start_tx.
+ * @details
+ * Chuyen enum error sang uint8_t bang cast ro rang va uy quyen phan manh cho ctaphid_start_tx.
+ */
 static app_err_t ctaphid_send_error(
     ctaphid_ctx_t *ctx,
     uint32_t cid,
@@ -168,6 +230,15 @@ static app_err_t ctaphid_send_error(
 }
 
 
+/**
+ * @brief Gui status CTAP2 trong response CBOR.
+ * @param[in,out] ctx Context dung tao va gui response.
+ * @param[in] cid Channel ID nhan status.
+ * @param[in] status_code Ma status CTAP2 mot byte.
+ * @return app_err_t APP_ERR_OK hoac ma loi tu ctaphid_start_tx.
+ * @details
+ * Ghi status vao buffer TX roi queue command CBOR; caller xu ly neu TX dang busy.
+ */
 static app_err_t ctaphid_send_ctap2_error(
     ctaphid_ctx_t *ctx,
     uint32_t cid,
@@ -185,6 +256,12 @@ static app_err_t ctaphid_send_ctap2_error(
 
 
 /* Gui toi da mot HID report moi lan goi; khong cho doi USB ready. */
+/**
+ * @brief Gui toi da mot HID report trong moi lan poll.
+ * @param[in,out] ctx Context co TX state va USB interface hop le.
+ * @details
+ * Initialization mang toi da 57 byte payload; continuation mang toi da 59 byte. Chi cap nhat offset/sequence khi send_report thanh cong, khong cho doi USB ready.
+ */
 static void ctaphid_pump_tx(ctaphid_ctx_t *ctx)
 {
     uint8_t report[CTAPHID_REPORT_SIZE];
@@ -267,6 +344,13 @@ static void ctaphid_pump_tx(ctaphid_ctx_t *ctx)
  * 4. CAP CHANNEL ID VA XU LY INIT
  * ========================================================= */
 
+/**
+ * @brief Cap Channel ID hop le tiep theo.
+ * @param[in,out] ctx Context chua next_cid can cap phat.
+ * @return uint32_t CID hop le, khac 0 va CTAPHID_BROADCAST_CID.
+ * @details
+ * Khong cap CID 0 hoac broadcast 0xFFFFFFFF. Khi next_cid wrap hoac cham broadcast, quay ve 1U.
+ */
 static uint32_t ctaphid_allocate_cid(ctaphid_ctx_t *ctx)
 {
     uint32_t allocated_cid;
@@ -291,6 +375,15 @@ static uint32_t ctaphid_allocate_cid(ctaphid_ctx_t *ctx)
 }
 
 
+/**
+ * @brief Xu ly request CTAPHID INIT.
+ * @param[in,out] ctx Context CTAPHID dang xu ly INIT.
+ * @param[in] request_cid CID trong packet INIT.
+ * @param[in] nonce Con tro toi nonce da kiem tra do dai.
+ * @param[in] payload_len Do dai payload, phai bang CTAPHID_INIT_NONCE_SIZE.
+ * @details
+ * Kiem tra nonce 8 byte; echo nonce, ghi CID Big-Endian va tra protocol/device version/capabilities. Broadcast duoc cap CID moi.
+ */
 static void ctaphid_handle_init(
     ctaphid_ctx_t *ctx,
     uint32_t request_cid,
@@ -339,6 +432,15 @@ static void ctaphid_handle_init(
  * 5. XU LY CBOR VA USER PRESENCE
  * ========================================================= */
 
+/**
+ * @brief Goi CTAP2 lan dau voi UP=false.
+ * @param[in,out] ctx Context co callback CTAP2, UI va buffer request.
+ * @param[in] cid CID cua request CBOR.
+ * @param[in] request Con tro doc toi request CBOR da reassemble.
+ * @param[in] request_len Do dai request da duoc gioi han.
+ * @details
+ * Khoi tao output truoc callback. Neu can UP thi luu request trong buffer co kich thuoc co dinh; neu khong thi gui ket qua ngay de ho tro silent pre-flight.
+ */
 static void ctaphid_begin_cbor(
     ctaphid_ctx_t *ctx,
     uint32_t cid,
@@ -400,6 +502,12 @@ static void ctaphid_begin_cbor(
 }
 
 
+/**
+ * @brief Tiep tuc xu ly CBOR sau khi UP duoc cap.
+ * @param[in,out] ctx Context chua request va active CID cua session UP.
+ * @details
+ * Goi callback voi UP=true. Chi queue response khi callback thanh cong va response length hop le; dong session UP sau xu ly.
+ */
 static void ctaphid_finish_cbor_after_up(ctaphid_ctx_t *ctx)
 {
     uint16_t response_len;
@@ -445,6 +553,13 @@ static void ctaphid_finish_cbor_after_up(ctaphid_ctx_t *ctx)
 }
 
 
+/**
+ * @brief Poll UP va duy tri KEEPALIVE.
+ * @param[in,out] ctx Context dang quan ly session UP va KEEPALIVE.
+ * @param[in] now_ms Timestamp hien tai theo millisecond.
+ * @details
+ * Xu ly grant, timeout va cancel rieng. Khi dang cho, gui KEEPALIVE theo chu ky neu queue TX ranh; khong block superloop.
+ */
 static void ctaphid_update_waiting_up(
     ctaphid_ctx_t *ctx,
     uint32_t now_ms)
@@ -525,6 +640,13 @@ static void ctaphid_update_waiting_up(
  * 6. XU LY CAC THONG DIEP DA GHEP DU
  * ========================================================= */
 
+/**
+ * @brief Kiem tra command co duoc ho tro.
+ * @param[in] cmd Byte command can kiem tra.
+ * @return bool true neu command duoc ho tro; nguoc lai false.
+ * @details
+ * Loc command truoc reassembly va dispatch de command la khong hop le duoc tu choi som.
+ */
 static bool ctaphid_is_supported_request_cmd(uint8_t cmd)
 {
     bool supported;
@@ -539,6 +661,14 @@ static bool ctaphid_is_supported_request_cmd(uint8_t cmd)
 }
 
 
+/**
+ * @brief Xu ly CANCEL theo CID va state hien tai.
+ * @param[in,out] ctx Context CTAPHID co state UP hien tai.
+ * @param[in] cid CID cua packet CANCEL.
+ * @param[in] payload_len BCNT cua CANCEL; protocol yeu cau bang 0.
+ * @details
+ * BCNT phai bang 0. Chi active CID trong WAITING_UP moi huy UI session; CID khac nhan CHANNEL_BUSY.
+ */
 static void ctaphid_handle_cancel(
     ctaphid_ctx_t *ctx,
     uint32_t cid,
@@ -575,6 +705,15 @@ static void ctaphid_handle_cancel(
 }
 
 
+/**
+ * @brief Dieu huong message da reassemble.
+ * @param[in,out] ctx Context chua payload va cac dependency.
+ * @param[in] cid CID cua message hoan tat.
+ * @param[in] cmd Command da duoc kiem tra.
+ * @param[in] payload_len Do dai payload da gioi han.
+ * @details
+ * Switch co default de xu ly command khong hop le; tung command duoc tach khoi logic parsing packet.
+ */
 static void ctaphid_dispatch_message(
     ctaphid_ctx_t *ctx,
     uint32_t cid,
@@ -632,6 +771,14 @@ static void ctaphid_dispatch_message(
  * 7. TIEP NHAN INITIALIZATION PACKET
  * ========================================================= */
 
+/**
+ * @brief Phan tich initialization packet CTAPHID.
+ * @param[in,out] ctx Context CTAPHID nhan packet khoi dau.
+ * @param[in] report Mang report co CTAPHID_REPORT_SIZE byte.
+ * @param[in] now_ms Timestamp nhan packet de quan ly timeout.
+ * @details
+ * Kiem tra CID, command va BCNT truoc khi copy. Packet dau mang toi da 57 byte payload; message day du duoc dispatch ngay.
+ */
 static void ctaphid_handle_init_packet(
     ctaphid_ctx_t *ctx,
     const uint8_t report[CTAPHID_REPORT_SIZE],
@@ -760,6 +907,14 @@ static void ctaphid_handle_init_packet(
  * 8. TIEP NHAN CONTINUATION PACKET
  * ========================================================= */
 
+/**
+ * @brief Kiem tra va ghep continuation packet.
+ * @param[in,out] ctx Context CTAPHID dang reassemble.
+ * @param[in] report Mang report co CTAPHID_REPORT_SIZE byte.
+ * @param[in] now_ms Timestamp nhan packet de cap nhat timeout.
+ * @details
+ * CID va sequence phai khop reassembly. Gioi han chunk 59 byte va kiem tra tong do dai truoc memcpy theo Rule 18.1.
+ */
 static void ctaphid_handle_cont_packet(
     ctaphid_ctx_t *ctx,
     const uint8_t report[CTAPHID_REPORT_SIZE],
@@ -854,6 +1009,13 @@ static void ctaphid_handle_cont_packet(
  * 9. TIMEOUT REASSEMBLY
  * ========================================================= */
 
+/**
+ * @brief Huy reassembly khi het timeout.
+ * @param[in,out] ctx Context can kiem tra va co the reset RX.
+ * @param[in] now_ms Timestamp hien tai theo millisecond.
+ * @details
+ * Dung elapsed-time subtraction de xu ly timer wrap-around. Clear RX truoc khi tao MSG_TIMEOUT.
+ */
 static void ctaphid_update_reassembly_timeout(
     ctaphid_ctx_t *ctx,
     uint32_t now_ms)
@@ -880,6 +1042,18 @@ static void ctaphid_update_reassembly_timeout(
  * 10. API CONG KHAI
  * ========================================================= */
 
+/**
+ * @brief Validate dependency va khoi tao context CTAPHID.
+ * @param[out] ctx Bo nho context do caller cap phat.
+ * @param[in] usb Giao dien USB HID voi cac callback bat buoc.
+ * @param[in] bsp Giao dien BSP co callback get_time_ms.
+ * @param[in,out] ui UI Manager da khoi tao.
+ * @param[in] cbor_handler Callback xu ly request CTAP2; khong duoc NULL.
+ * @param[in] handler_context Context truyen cho callback; co the NULL neu callback cho phep.
+ * @return app_err_t APP_ERR_OK neu thanh cong; APP_ERR_INVALID_PARAM neu dependency bat buoc khong hop le.
+ * @details
+ * Kiem tra cac tham so bat buoc truoc khi gan context. Khoi tao state, CID va KEEPALIVE mac dinh sau khi dependency hop le.
+ */
 app_err_t ctaphid_init(
     ctaphid_ctx_t *ctx,
     const usb_hid_if_t *usb,
@@ -924,6 +1098,12 @@ app_err_t ctaphid_init(
 }
 
 
+/**
+ * @brief Poll mot chu ky state machine CTAPHID.
+ * @param[in,out] ctx Context CTAPHID da khoi tao; NULL/khong hop le thi task thoat.
+ * @details
+ * Xu ly timeout, UP, TX, nhan toi da mot report va pump TX lai. Khong cho doi/block de superloop tiep tuc phuc vu USB.
+ */
 void ctaphid_task(ctaphid_ctx_t *ctx)
 {
     uint8_t report[CTAPHID_REPORT_SIZE];
@@ -964,6 +1144,12 @@ void ctaphid_task(ctaphid_ctx_t *ctx)
 }
 
 
+/**
+ * @brief Reset session CTAPHID va giu dependency.
+ * @param[in,out] ctx Context can reset; NULL duoc bo qua.
+ * @details
+ * Huy UP truoc khi reset. Luu interfaces/callback, clear context va gan lai dependency de co the tiep tuc su dung.
+ */
 void ctaphid_reset(ctaphid_ctx_t *ctx)
 {
     const usb_hid_if_t *usb;

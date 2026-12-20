@@ -16,6 +16,8 @@
 ## 2. Trạng thái Hiện tại (Current Status)
 - **Giai đoạn hiện tại:** `Hoàn thành Chặng 1.3A (USB Interface + TinyUSB Config + Descriptors), chuyển sang Chặng 1.3B (Người dùng tự code usb_composite.h/.c)`
 - **Trạng thái Build & Kiểm thử:** `STEP_1_3A_PASSED_OK` (`build/rp2350_ctap2_key.uf2`, 15 KB, 0 warnings / 0 errors với bộ cờ `MISRA-C:2012 -Werror` trên toàn bộ `APP_SOURCES` gồm `usb_descriptors.c`; đã tắt `pico_enable_stdio_usb/uart` trong `CMakeLists.txt`).
+- **Cập nhật tài liệu code (2026-12-20):** Đã bổ sung comment Doxygen chi tiết cho từng hàm nội bộ và hàm public trong [src/module/ctaphid/ctaphid.c](./../src/module/ctaphid/ctaphid.c) và [src/module/ui_manager/ui_manager.c](./../src/module/ui_manager/ui_manager.c), gồm mục đích, invariant của state machine, giới hạn buffer, Big-Endian, non-blocking và liên hệ MISRA-C. Thay đổi chưa commit/push; đã qua `gcc -fsyntax-only` nghiêm ngặt và đang chờ người dùng kiểm tra.
+- **Bổ sung comment API (2026-12-20):** Các hàm trong [src/module/ctaphid/ctaphid.c](./../src/module/ctaphid/ctaphid.c) và [src/module/ui_manager/ui_manager.c](./../src/module/ui_manager/ui_manager.c) có Doxygen `@param[in]`, `@param[out]`, `@param[in,out]` và `@return` phù hợp với từng chữ ký. [src/bsp/usb_composite.c](./../src/bsp/usb_composite.c) chỉ được dùng làm mẫu định dạng, không thay đổi.
 - **Cấu hình Cờ CMake mặc định:**
   - `PICO_BOARD = pico2` (`PICO_PLATFORM = rp2350-arm-s`)
   - `USE_HARDWARE_SE = ON` (Tự động quét I2C `0x60`; nếu chưa cắm `ATECC608B` thì tự động fallback sang `RP2350` HW SHA-256/TRNG + `mbedTLS`)

@@ -16,6 +16,13 @@
  * ========================================================= */
 
 /* Kiem tra context va cac callback BSP ma UI Manager can dung. */
+/**
+ * @brief Kiem tra context UI va callback BSP.
+ * @param[in] ui Context UI can kiem tra; NULL la khong hop le.
+ * @return bool true neu context va callback bat buoc hop le; nguoc lai false.
+ * @details
+ * Validate pointer truoc dereference. UI can clock, LED va button callback; thieu callback thi task/API thoat som.
+ */
 static bool ui_manager_context_is_valid(const ui_manager_t *ui)
 {
     bool valid = false;
@@ -34,6 +41,13 @@ static bool ui_manager_context_is_valid(const ui_manager_t *ui)
 
 
 /* Chi goi BSP khi trang thai LED can thay doi. */
+/**
+ * @brief Cap nhat LED qua BSP neu trang thai doi.
+ * @param[in,out] ui Context UI co BSP LED hop le.
+ * @param[in] on Trang thai LED mong muon; true bat, false tat.
+ * @details
+ * So sanh led_state de tranh goi phan cung lap lai; cap nhat state sau lenh led_set.
+ */
 static void ui_manager_write_led(ui_manager_t *ui, bool on)
 {
     if (ui->led_state != on)
@@ -52,6 +66,13 @@ static void ui_manager_write_led(ui_manager_t *ui, bool on)
  * Lay mau nut moi moi 10 ms.
  * Chap nhan trang thai moi sau khi tin hieu on dinh du 20 ms.
  * Ham khong su dung delay(), nen khong chan chuong trinh.
+ */
+/**
+ * @brief Lay mau va debounce button non-blocking.
+ * @param[in,out] ui Context UI co button callback hop le.
+ * @param[in] now_ms Timestamp hien tai theo millisecond.
+ * @details
+ * Chi lay mau moi sau sample period. Candidate phai on dinh du debounce period moi cap nhat debounced state; press edge latch khi chuyen sang pressed.
  */
 static void ui_manager_update_button(
     ui_manager_t *ui,
@@ -92,6 +113,13 @@ static void ui_manager_update_button(
  * 3. USER PRESENCE
  * ========================================================= */
 
+/**
+ * @brief Cap nhat timeout va ket qua User Presence.
+ * @param[in,out] ui Context UI co session UP dang hoat dong.
+ * @param[in] now_ms Timestamp hien tai theo millisecond.
+ * @details
+ * Timeout duoc kiem tra truoc press edge. Anti-pre-press doi release ca raw candidate va debounced state; edge hop le se grant session.
+ */
 static void ui_manager_update_up(
     ui_manager_t *ui,
     uint32_t now_ms)
@@ -147,6 +175,13 @@ static void ui_manager_update_up(
  * 4. LED FINITE STATE MACHINE
  * ========================================================= */
 
+/**
+ * @brief Tien trinh LED state machine theo elapsed time.
+ * @param[in,out] ui Context UI co visual state va LED callback.
+ * @param[in] now_ms Timestamp hien tai theo millisecond.
+ * @details
+ * IDLE/WAIT_UP toggle theo chu ky; PROCESSING duy tri LED sang; WINK ap dung cac toggle den han. Khong dung delay/block.
+ */
 static void ui_manager_update_led(
     ui_manager_t *ui,
     uint32_t now_ms)
@@ -236,6 +271,14 @@ static void ui_manager_update_led(
  * 5. KHOI TAO UI MANAGER
  * ========================================================= */
 
+/**
+ * @brief Validate BSP va khoi tao UI Manager.
+ * @param[out] ui Bo nho context UI do caller cap phat.
+ * @param[in] bsp BSP co get_time_ms, led_set va button_read_raw.
+ * @return app_err_t APP_ERR_OK neu thanh cong; APP_ERR_INVALID_PARAM neu ui, bsp hoac callback bat buoc khong hop le.
+ * @details
+ * Doc input ban dau de tranh press edge gia luc startup; reset debounce, LED, WINK va UP state, sau do tat LED.
+ */
 app_err_t ui_manager_init(
     ui_manager_t *ui,
     const board_bsp_if_t *bsp)
@@ -285,6 +328,12 @@ app_err_t ui_manager_init(
  * 6. HAM TASK CHINH
  * ========================================================= */
 
+/**
+ * @brief Poll button, User Presence va LED state.
+ * @param[in,out] ui Context UI da khoi tao; khong hop le thi task thoat.
+ * @details
+ * Lay mot timestamp roi cap nhat cac state machine theo thu tu; khong sleep/block de task khac tiep tuc chay.
+ */
 void ui_manager_task(ui_manager_t *ui)
 {
     uint32_t now_ms;
@@ -306,6 +355,12 @@ void ui_manager_task(ui_manager_t *ui)
  * 7. CAC API CONG KHAI
  * ========================================================= */
 
+/**
+ * @brief Bat dau hieu ung LED WINK.
+ * @param[in,out] ui Context UI can kich hoat WINK.
+ * @details
+ * Reset toggle count va timestamp; cac lan task tiep theo thuc hien hieu ung, khong dung delay.
+ */
 void ui_manager_trigger_wink(ui_manager_t *ui)
 {
     if (!ui_manager_context_is_valid(ui))
@@ -319,6 +374,13 @@ void ui_manager_trigger_wink(ui_manager_t *ui)
 }
 
 
+/**
+ * @brief Dat visual state theo trang thai xu ly va UP.
+ * @param[in,out] ui Context UI can cap nhat.
+ * @param[in] processing true vao PROCESSING; false ve WAIT_UP hoac IDLE.
+ * @details
+ * Neu processing=false, giu WAIT_UP khi UP active, neu khong thi IDLE. Reset timestamp de bat dau chu ky moi.
+ */
 void ui_manager_set_processing(
     ui_manager_t *ui,
     bool processing)
@@ -345,6 +407,13 @@ void ui_manager_set_processing(
 }
 
 
+/**
+ * @brief Bat dau session cho User Presence.
+ * @param[in,out] ui Context UI can bat dau UP session.
+ * @param[in] timeout_ms Timeout millisecond; 0 dung UI_UP_DEFAULT_TIMEOUT_MS.
+ * @details
+ * Timeout 0 chon mac dinh. Neu button da nhan truoc request, yeu cau release roi nhan lai de ngan pre-press.
+ */
 void ui_manager_request_up_start(
     ui_manager_t *ui,
     uint32_t timeout_ms)
@@ -378,6 +447,13 @@ void ui_manager_request_up_start(
 }
 
 
+/**
+ * @brief Doc ket qua hien tai cua UP session.
+ * @param[in] ui Context UI can doc; NULL/khong co BSP tra IDLE.
+ * @return ui_up_result_t Ket qua: IDLE, PENDING, GRANTED, TIMEOUT hoac CANCELED.
+ * @details
+ * Read-only poll, khong thay doi state. Neu ui/bsp khong hop le thi tra UI_UP_RESULT_IDLE.
+ */
 ui_up_result_t ui_manager_request_up_poll(ui_manager_t *ui)
 {
     if ((ui == NULL) || (ui->bsp == NULL))
@@ -389,6 +465,12 @@ ui_up_result_t ui_manager_request_up_poll(ui_manager_t *ui)
 }
 
 
+/**
+ * @brief Huy UP session neu dang active.
+ * @param[in,out] ui Context UI co UP session can huy.
+ * @details
+ * Xoa edge va wait-release, dat ket qua CANCELED va dua visual ve IDLE.
+ */
 void ui_manager_request_up_cancel(ui_manager_t *ui)
 {
     if (!ui_manager_context_is_valid(ui))
@@ -408,6 +490,13 @@ void ui_manager_request_up_cancel(ui_manager_t *ui)
 }
 
 
+/**
+ * @brief Doc trang thai button da debounce.
+ * @param[in] ui Context UI can doc; NULL/khong co BSP tra false.
+ * @return bool true neu button dang pressed sau debounce; nguoc lai false.
+ * @details
+ * Khong doc GPIO truc tiep va khong doi context. Tra false neu context khong hop le.
+ */
 bool ui_manager_is_button_pressed(const ui_manager_t *ui)
 {
     bool pressed = false;
@@ -421,6 +510,13 @@ bool ui_manager_is_button_pressed(const ui_manager_t *ui)
 }
 
 
+/**
+ * @brief Doc va xoa press-edge da latch.
+ * @param[in,out] ui Context UI co edge flag can consume.
+ * @return bool true neu co edge va da xoa co; nguoc lai false.
+ * @details
+ * Tach su kien nhan nut khoi trang thai muc nut; xoa co de mot edge chi duoc xu ly mot lan.
+ */
 bool ui_manager_consume_button_edge(ui_manager_t *ui)
 {
     bool edge = false;
