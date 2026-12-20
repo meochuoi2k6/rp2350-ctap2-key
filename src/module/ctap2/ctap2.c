@@ -48,6 +48,8 @@
 #define CTAP2_COSE_ALG_ES256            (-7LL)
 /** @brief Giá trị COSE crv = 1: đường cong chuẩn NIST P-256 */
 #define CTAP2_COSE_CRV_P256             (1ULL)
+/** @brief Giá trị COSE alg = -25: ECDH-ES + HKDF-256 (khóa keyAgreement của ClientPIN) */
+#define CTAP2_COSE_ALG_ECDH_ES_HKDF256  (-25LL)
 
 /*--------------------------------------------------------------------
  * HẰNG SỐ KHÓA CBOR CỦA LỆNH GETINFO & MAKECREDENTIAL
@@ -61,14 +63,16 @@
 #define CTAP2_INFO_KEY_OPTIONS          (4ULL)
 /** @brief Khóa Map số 5 của GetInfo: kích thước bản tin tối đa (maxMsgSize) */
 #define CTAP2_INFO_KEY_MAX_MSG_SIZE     (5ULL)
+/** @brief Khóa Map số 6 của GetInfo: danh sách pinProtocols hỗ trợ ([1]) */
+#define CTAP2_INFO_KEY_PIN_PROTOCOLS    (6ULL)
 /** @brief Khóa Map số 7 của GetInfo: số khóa tối đa trong danh sách (maxCredentialCountInList) */
 #define CTAP2_INFO_KEY_MAX_CRED_COUNT   (7ULL)
 /** @brief Khóa Map số 8 của GetInfo: độ dài Credential ID tối đa (maxCredentialIdLength) */
 #define CTAP2_INFO_KEY_MAX_CRED_ID_LEN  (8ULL)
 /** @brief Tổng số cặp key-value trả về trong Map của lệnh authenticatorGetInfo */
-#define CTAP2_INFO_MAP_PAIR_COUNT       (6U)
-/** @brief Tổng số tùy chọn trả về trong Map con `options` của GetInfo ("rk", "up", "plat") */
-#define CTAP2_INFO_OPTIONS_COUNT        (3U)
+#define CTAP2_INFO_MAP_PAIR_COUNT       (7U)
+/** @brief Tổng số tùy chọn trong Map con `options` của GetInfo ("rk", "up", "plat", "clientPin") */
+#define CTAP2_INFO_OPTIONS_COUNT        (4U)
 
 /** @brief Khóa tham số 1 của MakeCredential: clientDataHash (32 bytes) */
 #define CTAP2_MC_REQ_CLIENT_DATA_HASH   (1ULL)
@@ -82,6 +86,9 @@
 #define CTAP2_MC_REQ_EXCLUDE_LIST       (5ULL)
 /** @brief Khóa tham số 7 của MakeCredential: bảng tùy chọn (options: rk, uv) */
 #define CTAP2_MC_REQ_OPTIONS            (7ULL)
+/** @brief Khóa tham số 8/9 của MakeCredential: pinAuth (16B) & pinProtocol */
+#define CTAP2_MC_REQ_PIN_AUTH           (8ULL)
+#define CTAP2_MC_REQ_PIN_PROTOCOL       (9ULL)
 
 /** @brief Khóa phản hồi 1 của MakeCredential: định dạng chứng thực (fmt) */
 #define CTAP2_MC_RESP_FMT               (1ULL)
@@ -100,6 +107,9 @@
 #define CTAP2_GA_REQ_ALLOW_LIST         (3ULL)
 /** @brief Khóa tham số 5 của GetAssertion: bảng tùy chọn (options: up, uv) */
 #define CTAP2_GA_REQ_OPTIONS            (5ULL)
+/** @brief Khóa tham số 6/7 của GetAssertion: pinAuth (16B) & pinProtocol */
+#define CTAP2_GA_REQ_PIN_AUTH           (6ULL)
+#define CTAP2_GA_REQ_PIN_PROTOCOL       (7ULL)
 
 /** @brief Khóa phản hồi 1 của GetAssertion: mô tả khóa đã khớp (credential) */
 #define CTAP2_GA_RESP_CREDENTIAL        (1ULL)
@@ -181,10 +191,12 @@ static void ctap2_prepare_der_integer(const uint8_t raw_comp[CTAP2_P256_COORD_SI
  *       1 (0x01) -> 3 (0x03) -> -1 (0x20) -> -2 (0x21) -> -3 (0x22).
  * @param[in,out] enc       Con trỏ tới bộ mã hóa CBOR đang mở trên vùng nhớ authData.
  * @param[in]     pubkey_xy Mảng 64 bytes khóa công khai (`X [0..31] || Y [32..63]`).
+ * @param[in]     alg       Mã thuật toán COSE (`-7` ES256 cho credential, `-25` ECDH-ES+HKDF-256 cho ClientPIN).
  * @return app_err_t `APP_ERR_OK` nếu thành công, mã lỗi nếu tràn buffer.
  */
 static app_err_t ctap2_encode_cose_key(cbor_encoder_t *enc,
-                                       const uint8_t   pubkey_xy[CRYPTO_P256_PUBKEY_SIZE])
+                                       const uint8_t   pubkey_xy[CRYPTO_P256_PUBKEY_SIZE],
+                                       int64_t         alg)
 {
     if (cbor_encode_map_header(enc, CTAP2_COSE_KEY_PAIR_COUNT) != APP_ERR_OK) {
         return APP_ERR_OVERFLOW;
@@ -196,9 +208,9 @@ static app_err_t ctap2_encode_cose_key(cbor_encoder_t *enc,
         return APP_ERR_OVERFLOW;
     }
 
-    /* Cặp 2: Key 3 (alg = 0x03) -> -7 (ES256 = 0x26) */
+    /* Cặp 2: Key 3 (alg = 0x03) -> -7 (ES256 = 0x26) hoặc -25 (ECDH = 0x38 0x18) */
     if ((cbor_encode_uint(enc, CTAP2_COSE_KEY_LABEL_ALG) != APP_ERR_OK) ||
-        (cbor_encode_nint(enc, CTAP2_COSE_ALG_ES256) != APP_ERR_OK)) {
+        (cbor_encode_nint(enc, alg) != APP_ERR_OK)) {
         return APP_ERR_OVERFLOW;
     }
 
@@ -295,7 +307,7 @@ static app_err_t ctap2_build_auth_data(const ctap2_ctx_t                *ctx,
         if (cbor_encoder_init(&cose_enc, &out_buf[pos], out_cap - pos) != APP_ERR_OK) {
             return APP_ERR_OVERFLOW;
         }
-        if (ctap2_encode_cose_key(&cose_enc, attested_rec->pubkey_xy) != APP_ERR_OK) {
+        if (ctap2_encode_cose_key(&cose_enc, attested_rec->pubkey_xy, CTAP2_COSE_ALG_ES256) != APP_ERR_OK) {
             return APP_ERR_OVERFLOW;
         }
         pos += cbor_encoder_len(&cose_enc);
@@ -407,6 +419,369 @@ static uint8_t ctap2_parse_cred_list(cbor_decoder_t    *dec,
 }
 
 /*--------------------------------------------------------------------
+ * AUTHENTICATOR CLIENTPIN (0x06) — pinProtocol 1 (CTAP 2.0 §5.5)
+ * PIN không bao giờ đi rõ trên USB: Host lấy khóa ECDH tạm (getKeyAgreement), tính
+ * sharedSecret = SHA-256((a*B).x), mã hóa PIN bằng AES-256-CBC(IV=0) và chứng minh danh tính
+ * bằng pinAuth = LEFT(HMAC-SHA256(key, data), 16). Flash chỉ lưu LEFT(SHA-256(PIN), 16).
+ *--------------------------------------------------------------------*/
+
+#define CTAP2_PIN_PROTOCOL_V1           (1ULL)
+#define CTAP2_PIN_REQ_PROTOCOL          (1ULL)  /* Key yêu cầu: pinProtocol */
+#define CTAP2_PIN_REQ_SUB_CMD           (2ULL)  /* subCommand */
+#define CTAP2_PIN_REQ_KEY_AGREEMENT     (3ULL)  /* COSE_Key ECDH của Host */
+#define CTAP2_PIN_REQ_PIN_AUTH          (4ULL)  /* pinAuth 16B */
+#define CTAP2_PIN_REQ_NEW_PIN_ENC       (5ULL)  /* newPinEnc 64B */
+#define CTAP2_PIN_REQ_PIN_HASH_ENC      (6ULL)  /* pinHashEnc 16B */
+#define CTAP2_PIN_SUB_GET_RETRIES       (1ULL)
+#define CTAP2_PIN_SUB_GET_KEY_AGREEMENT (2ULL)
+#define CTAP2_PIN_SUB_SET_PIN           (3ULL)
+#define CTAP2_PIN_SUB_CHANGE_PIN        (4ULL)
+#define CTAP2_PIN_SUB_GET_PIN_TOKEN     (5ULL)
+#define CTAP2_PIN_ENC_SIZE              (64U)   /* PIN đệm 0x00 đủ 64B -> PIN dài 4..63B */
+#define CTAP2_PIN_MIN_LEN               (4U)
+
+/** @brief pinAuth / pinProtocol đính kèm trong MakeCredential & GetAssertion (zero-copy). */
+typedef struct {
+    const uint8_t *pin_auth;
+    size_t         pin_auth_len;
+    bool           has_pin_auth;
+    uint64_t       protocol;      /* 0 = Host không gửi */
+} ctap2_pin_param_t;
+
+/** @brief Tham số đã giải mã của lệnh ClientPIN; các bstr là con trỏ zero-copy vào gói CBOR. */
+typedef struct {
+    uint64_t       protocol;
+    uint64_t       sub_cmd;
+    uint8_t        peer_xy[CRYPTO_P256_PUBKEY_SIZE];
+    bool           has_peer;
+    const uint8_t *pin_auth;     size_t pin_auth_len;
+    const uint8_t *new_pin_enc;  size_t new_pin_enc_len;
+    const uint8_t *pin_hash_enc; size_t pin_hash_enc_len;
+} ctap2_pin_req_t;
+
+static uint8_t ctap2_parse_pin_param(cbor_decoder_t *dec, bool is_pin_auth, ctap2_pin_param_t *p)
+{
+    app_err_t e = is_pin_auth ? cbor_decode_bstr(dec, &p->pin_auth, &p->pin_auth_len)
+                              : cbor_decode_uint(dec, &p->protocol);
+    p->has_pin_auth = p->has_pin_auth || (is_pin_auth && (e == APP_ERR_OK));
+    return (e == APP_ERR_OK) ? CTAP2_OK : CTAP2_ERR_INVALID_CBOR;
+}
+
+/** @brief Sinh lại cặp ECDH tạm + pinToken (lúc khởi động, Reset, nhập sai PIN). */
+static bool ctap2_pin_regen_keys(ctap2_ctx_t *ctx)
+{
+    ctx->pin_keys_ready =
+        (ctx->crypto->ecdh_keygen(ctx->ecdh_priv, ctx->ecdh_pub_xy) == APP_ERR_OK) &&
+        (ctx->crypto->random_bytes(ctx->pin_token, CTAP2_PIN_TOKEN_SIZE) == APP_ERR_OK);
+    return ctx->pin_keys_ready;
+}
+
+static bool ctap2_pin_is_set(const ctap2_ctx_t *ctx)
+{
+    bool pin_set = false;
+    uint8_t retries = 0U;
+    return (ctx->crypto->pin_get_state(&pin_set, &retries, NULL) == APP_ERR_OK) && pin_set;
+}
+
+/** @brief So sánh 16B thời gian hằng (không thoát sớm) để chống tấn công đo thời gian. */
+static bool ctap2_equal16(const uint8_t *a, const uint8_t *b)
+{
+    uint8_t diff = 0U;
+    for (size_t i = 0U; i < CTAP2_PIN_TOKEN_SIZE; ++i) {
+        diff |= (uint8_t)(a[i] ^ b[i]);
+    }
+    return (diff == 0U);
+}
+
+/**
+ * @brief Xóa bí mật khỏi RAM. Ghi qua con trỏ `volatile` để compiler (-O2) không coi là
+ *        "ghi vô ích" rồi bỏ đi (dead-store elimination) như với memset thường trước khi thoát hàm.
+ */
+static void ctap2_secure_zero(uint8_t *buf, size_t len)
+{
+    volatile uint8_t *p = buf;
+    for (size_t i = 0U; i < len; ++i) {
+        p[i] = 0U;
+    }
+}
+
+/** @brief Kiểm tra `mac == LEFT(HMAC-SHA256(key, a || b), 16)` (b có thể rỗng). */
+static bool ctap2_hmac16_ok(const ctap2_ctx_t *ctx, const uint8_t *key, size_t key_len,
+                            const uint8_t *a, size_t a_len, const uint8_t *b, size_t b_len,
+                            const uint8_t *mac)
+{
+    uint8_t msg[CTAP2_PIN_ENC_SIZE + CRYPTO_PIN_HASH_SIZE]; /* lớn nhất: newPinEnc || pinHashEnc */
+    uint8_t full[CRYPTO_SHA256_DIGEST_SIZE];
+    if ((a_len + b_len) > sizeof(msg)) {
+        return false;
+    }
+    (void)memcpy(&msg[0], a, a_len);
+    if (b_len > 0U) {
+        (void)memcpy(&msg[a_len], b, b_len);
+    }
+    return (ctx->crypto->hmac_sha256(key, key_len, msg, a_len + b_len, full) == APP_ERR_OK) &&
+           ctap2_equal16(full, mac);
+}
+
+/**
+ * @brief Cổng User Verification chung cho MakeCredential (`pin_required = true`) & GetAssertion.
+ *        pinAuth hợp lệ = LEFT(HMAC(pinToken, clientDataHash), 16) -> `*out_uv = true` (bật cờ UV).
+ */
+static uint8_t ctap2_check_pin_auth(const ctap2_ctx_t *ctx, const ctap2_pin_param_t *p,
+                                    const uint8_t *client_data_hash, bool pin_required,
+                                    bool *out_uv, bool *out_need_up)
+{
+    bool pin_set = ctap2_pin_is_set(ctx);
+    *out_uv = false;
+    if (!p->has_pin_auth) {
+        return (pin_required && pin_set) ? CTAP2_ERR_PIN_REQUIRED : CTAP2_OK;
+    }
+    if (p->pin_auth_len == 0U) { /* pinAuth rỗng = trình duyệt nhờ "chạm để chọn khóa" */
+        *out_need_up = true;
+        return pin_set ? CTAP2_ERR_PIN_INVALID : CTAP2_ERR_PIN_NOT_SET;
+    }
+    if (p->protocol != CTAP2_PIN_PROTOCOL_V1) {
+        return (p->protocol == 0ULL) ? CTAP2_ERR_MISSING_PARAMETER : CTAP2_ERR_INVALID_PARAMETER;
+    }
+    if (!pin_set) {
+        return CTAP2_ERR_PIN_NOT_SET;
+    }
+    *out_uv = ctx->pin_keys_ready && (p->pin_auth_len == CTAP2_PIN_TOKEN_SIZE) &&
+              ctap2_hmac16_ok(ctx, ctx->pin_token, CTAP2_PIN_TOKEN_SIZE, client_data_hash,
+                              CRYPTO_SHA256_DIGEST_SIZE, NULL, 0U, p->pin_auth);
+    return *out_uv ? CTAP2_OK : CTAP2_ERR_PIN_AUTH_INVALID;
+}
+
+/** @brief Đọc COSE_Key ECDH của Host: chỉ lấy X (-2) và Y (-3), bỏ qua kty/alg/crv. */
+static uint8_t ctap2_parse_peer_cose(cbor_decoder_t *dec, uint8_t out_xy[CRYPTO_P256_PUBKEY_SIZE])
+{
+    size_t pairs = 0U;
+    uint8_t found = 0U; /* bit0 = có X, bit1 = có Y */
+    if (cbor_decode_map_header(dec, &pairs) != APP_ERR_OK) {
+        return CTAP2_ERR_INVALID_CBOR;
+    }
+    for (size_t i = 0U; i < pairs; ++i) {
+        uint8_t mt = 0U;
+        int64_t label = 0LL;
+        const uint8_t *coord = NULL;
+        size_t coord_len = 0U;
+        /* Bước 1 - đọc nhãn: chỉ cần nhãn âm (-2 = X, -3 = Y). Nhãn dương (1 kty, 3 alg) thì bỏ qua
+         * nhãn và để label = 0, nên Bước 2 sẽ rơi vào nhánh bỏ qua giá trị đi kèm. */
+        if (cbor_peek_major_type(dec, &mt) != APP_ERR_OK) {
+            return CTAP2_ERR_INVALID_CBOR;
+        }
+        if (mt == CBOR_MT_NINT) {
+            if (cbor_decode_nint(dec, &label) != APP_ERR_OK) {
+                return CTAP2_ERR_INVALID_CBOR;
+            }
+        } else if (cbor_skip_value(dec) != APP_ERR_OK) {
+            return CTAP2_ERR_INVALID_CBOR;
+        } else {
+            /* Nhãn dương đã bỏ qua, label vẫn = 0 */
+        }
+        /* Bước 2 - xử lý giá trị */
+        if ((label == CTAP2_COSE_KEY_LABEL_X) || (label == CTAP2_COSE_KEY_LABEL_Y)) {
+            bool is_x = (label == CTAP2_COSE_KEY_LABEL_X);
+            if ((cbor_decode_bstr(dec, &coord, &coord_len) != APP_ERR_OK) || (coord_len != CTAP2_P256_COORD_SIZE)) {
+                return CTAP2_ERR_INVALID_CBOR;
+            }
+            (void)memcpy(&out_xy[is_x ? 0U : CTAP2_P256_COORD_SIZE], coord, CTAP2_P256_COORD_SIZE);
+            found = (uint8_t)(found | (is_x ? 1U : 2U));
+        } else if (cbor_skip_value(dec) != APP_ERR_OK) {
+            return CTAP2_ERR_INVALID_CBOR;
+        } else {
+            /* crv hoặc nhãn khác: đã bỏ qua */
+        }
+    }
+    return (found == 3U) ? CTAP2_OK : CTAP2_ERR_MISSING_PARAMETER;
+}
+
+static uint8_t ctap2_parse_pin_req(const uint8_t *buf, size_t len, ctap2_pin_req_t *rq)
+{
+    cbor_decoder_t dec;
+    size_t pairs = 0U;
+    (void)memset(rq, 0, sizeof(*rq));
+    if ((len == 0U) || (cbor_decoder_init(&dec, buf, len) != APP_ERR_OK) ||
+        (cbor_decode_map_header(&dec, &pairs) != APP_ERR_OK)) {
+        return CTAP2_ERR_INVALID_CBOR;
+    }
+    for (size_t i = 0U; i < pairs; ++i) {
+        uint64_t key = 0ULL;
+        app_err_t e = cbor_decode_uint(&dec, &key);
+        uint8_t st = CTAP2_OK;
+        if (e == APP_ERR_OK) {
+            switch (key) {
+                case CTAP2_PIN_REQ_PROTOCOL:     e = cbor_decode_uint(&dec, &rq->protocol); break;
+                case CTAP2_PIN_REQ_SUB_CMD:      e = cbor_decode_uint(&dec, &rq->sub_cmd); break;
+                case CTAP2_PIN_REQ_PIN_AUTH:     e = cbor_decode_bstr(&dec, &rq->pin_auth, &rq->pin_auth_len); break;
+                case CTAP2_PIN_REQ_NEW_PIN_ENC:  e = cbor_decode_bstr(&dec, &rq->new_pin_enc, &rq->new_pin_enc_len); break;
+                case CTAP2_PIN_REQ_PIN_HASH_ENC: e = cbor_decode_bstr(&dec, &rq->pin_hash_enc, &rq->pin_hash_enc_len); break;
+                case CTAP2_PIN_REQ_KEY_AGREEMENT:
+                    st = ctap2_parse_peer_cose(&dec, rq->peer_xy);
+                    rq->has_peer = (st == CTAP2_OK);
+                    break;
+                default:                         e = cbor_skip_value(&dec); break;
+            }
+        }
+        if ((e != APP_ERR_OK) || (st != CTAP2_OK)) {
+            return (st != CTAP2_OK) ? st : CTAP2_ERR_INVALID_CBOR;
+        }
+    }
+    if ((rq->protocol == 0ULL) || (rq->sub_cmd == 0ULL)) {
+        return CTAP2_ERR_MISSING_PARAMETER;
+    }
+    return (rq->protocol == CTAP2_PIN_PROTOCOL_V1) ? CTAP2_OK : CTAP2_ERR_INVALID_PARAMETER;
+}
+
+/** @brief Giải mã newPinEnc, kiểm tra độ dài 4..63B, lưu LEFT(SHA-256(PIN), 16) và retries = 8. */
+static uint8_t ctap2_pin_store_new(const ctap2_ctx_t *ctx, const uint8_t *ss, const uint8_t *new_pin_enc)
+{
+    uint8_t pin_buf[CTAP2_PIN_ENC_SIZE];
+    uint8_t digest[CRYPTO_SHA256_DIGEST_SIZE];
+    size_t pin_len = 0U;
+    uint8_t st = CTAP2_ERR_OTHER;
+    if (ctx->crypto->aes256_cbc_crypt(ss, false, new_pin_enc, CTAP2_PIN_ENC_SIZE, pin_buf) == APP_ERR_OK) {
+        while ((pin_len < CTAP2_PIN_ENC_SIZE) && (pin_buf[pin_len] != 0x00U)) {
+            pin_len += 1U;
+        }
+        st = ((pin_len < CTAP2_PIN_MIN_LEN) || (pin_len >= CTAP2_PIN_ENC_SIZE)) ? CTAP2_ERR_PIN_POLICY_VIOLATION
+           : (((ctx->crypto->sha256(pin_buf, pin_len, digest) == APP_ERR_OK) &&
+               (ctx->crypto->pin_set_state(true, CRYPTO_PIN_MAX_RETRIES, digest) == APP_ERR_OK)) ? CTAP2_OK : CTAP2_ERR_OTHER);
+    }
+    ctap2_secure_zero(pin_buf, sizeof(pin_buf)); /* xóa PIN rõ và hash PIN khỏi RAM */
+    ctap2_secure_zero(digest, sizeof(digest));
+    return st;
+}
+
+/**
+ * @brief Đối chiếu pinHashEnc với pinHash trong Flash. Hai tầng chống dò PIN:
+ *        hết 8 lần (Flash) -> PIN_BLOCKED; sai 3 lần liên tiếp trong phiên (RAM) -> PIN_AUTH_BLOCKED.
+ */
+static uint8_t ctap2_pin_verify(ctap2_ctx_t *ctx, const uint8_t *ss, const uint8_t *pin_hash_enc,
+                                uint8_t retries, const uint8_t *stored_hash)
+{
+    uint8_t dec_hash[CRYPTO_PIN_HASH_SIZE];
+    if (retries == 0U) {
+        return CTAP2_ERR_PIN_BLOCKED;
+    }
+    if (ctx->pin_fail_count >= CTAP2_PIN_MAX_CONSEC_FAILS) {
+        return CTAP2_ERR_PIN_AUTH_BLOCKED;
+    }
+    /* Trừ retries và ghi Flash TRƯỚC khi so: rút điện giữa chừng cũng không được thử miễn phí */
+    uint8_t left = (uint8_t)(retries - 1U);
+    bool io_ok = (ctx->crypto->pin_set_state(true, left, stored_hash) == APP_ERR_OK) &&
+                 (ctx->crypto->aes256_cbc_crypt(ss, false, pin_hash_enc, CRYPTO_PIN_HASH_SIZE, dec_hash) == APP_ERR_OK);
+    bool match = io_ok && ctap2_equal16(dec_hash, stored_hash);
+    ctap2_secure_zero(dec_hash, sizeof(dec_hash));
+    if (!io_ok) {
+        return CTAP2_ERR_OTHER;
+    }
+    if (!match) {
+        ctx->pin_fail_count = (uint8_t)(ctx->pin_fail_count + 1U);
+        (void)ctap2_pin_regen_keys(ctx); /* đổi keyAgreement: Host phải xin khóa mới */
+        return (left == 0U) ? CTAP2_ERR_PIN_BLOCKED
+             : ((ctx->pin_fail_count >= CTAP2_PIN_MAX_CONSEC_FAILS) ? CTAP2_ERR_PIN_AUTH_BLOCKED : CTAP2_ERR_PIN_INVALID);
+    }
+    ctx->pin_fail_count = 0U;
+    return (ctx->crypto->pin_set_state(true, CRYPTO_PIN_MAX_RETRIES, stored_hash) == APP_ERR_OK) ? CTAP2_OK : CTAP2_ERR_OTHER;
+}
+
+/** @brief Thân xử lý 3 lệnh con cần sharedSecret `ss` (do hàm vỏ cấp và xóa): setPIN, changePIN, getPINToken. */
+static uint8_t ctap2_pin_secure_body(ctap2_ctx_t *ctx, const ctap2_pin_req_t *rq, bool pin_set,
+                                     uint8_t retries, const uint8_t *stored_hash, cbor_encoder_t *enc,
+                                     uint8_t ss[CRYPTO_SHA256_DIGEST_SIZE])
+{
+    uint8_t token_enc[CTAP2_PIN_TOKEN_SIZE];
+    bool is_set    = (rq->sub_cmd == CTAP2_PIN_SUB_SET_PIN);
+    bool need_new  = (rq->sub_cmd != CTAP2_PIN_SUB_GET_PIN_TOKEN); /* setPIN, changePIN */
+    bool need_hash = !is_set;                                      /* changePIN, getPINToken */
+
+    if ((!rq->has_peer) ||
+        (need_new && ((rq->new_pin_enc_len != CTAP2_PIN_ENC_SIZE) || (rq->pin_auth_len != CTAP2_PIN_TOKEN_SIZE))) ||
+        (need_hash && (rq->pin_hash_enc_len != CRYPTO_PIN_HASH_SIZE))) {
+        return CTAP2_ERR_MISSING_PARAMETER;
+    }
+    if (is_set == pin_set) { /* setPIN khi đã có PIN / đổi-lấy token khi chưa có PIN */
+        return is_set ? CTAP2_ERR_PIN_AUTH_INVALID : CTAP2_ERR_PIN_NOT_SET;
+    }
+    if (ctx->crypto->ecdh_shared_secret(ctx->ecdh_priv, rq->peer_xy, ss) != APP_ERR_OK) {
+        return CTAP2_ERR_OTHER;
+    }
+    /* setPIN: pinAuth = HMAC(ss, newPinEnc); changePIN: HMAC(ss, newPinEnc || pinHashEnc) */
+    if (need_new && (!ctap2_hmac16_ok(ctx, ss, CRYPTO_SHA256_DIGEST_SIZE, rq->new_pin_enc, CTAP2_PIN_ENC_SIZE,
+                                      rq->pin_hash_enc, need_hash ? CRYPTO_PIN_HASH_SIZE : 0U, rq->pin_auth))) {
+        return CTAP2_ERR_PIN_AUTH_INVALID;
+    }
+    uint8_t st = is_set ? CTAP2_OK : ctap2_pin_verify(ctx, ss, rq->pin_hash_enc, retries, stored_hash);
+    if ((st != CTAP2_OK) || need_new) {
+        return (st != CTAP2_OK) ? st : ctap2_pin_store_new(ctx, ss, rq->new_pin_enc);
+    }
+    /* getPINToken: trả { 2: AES(ss, pinToken) } */
+    if ((ctx->crypto->aes256_cbc_crypt(ss, true, ctx->pin_token, CTAP2_PIN_TOKEN_SIZE, token_enc) != APP_ERR_OK) ||
+        (cbor_encode_map_header(enc, 1U) != APP_ERR_OK) || (cbor_encode_uint(enc, 2ULL) != APP_ERR_OK) ||
+        (cbor_encode_bstr(enc, token_enc, sizeof(token_enc)) != APP_ERR_OK)) {
+        return CTAP2_ERR_OTHER;
+    }
+    return CTAP2_OK;
+}
+
+/** @brief Vỏ bọc: cấp vùng nhớ sharedSecret và luôn xóa nó dù thân hàm thoát ở nhánh nào. */
+static uint8_t ctap2_pin_secure_cmd(ctap2_ctx_t *ctx, const ctap2_pin_req_t *rq, bool pin_set,
+                                    uint8_t retries, const uint8_t *stored_hash, cbor_encoder_t *enc)
+{
+    uint8_t ss[CRYPTO_SHA256_DIGEST_SIZE];
+    uint8_t st = ctap2_pin_secure_body(ctx, rq, pin_set, retries, stored_hash, enc, ss);
+    ctap2_secure_zero(ss, sizeof(ss));
+    return st;
+}
+
+/** @brief Lệnh `authenticatorClientPIN (0x06)`: không cần chạm nút (UP). */
+static uint8_t ctap2_cmd_client_pin(ctap2_ctx_t *ctx, const uint8_t *cbor_buf, size_t cbor_len,
+                                    uint8_t *resp, uint16_t *out_resp_len)
+{
+    ctap2_pin_req_t rq;
+    bool pin_set = false;
+    uint8_t retries = 0U;
+    uint8_t stored_hash[CRYPTO_PIN_HASH_SIZE];
+    cbor_encoder_t enc;
+    uint8_t st = ctap2_parse_pin_req(cbor_buf, cbor_len, &rq);
+    if (st != CTAP2_OK) {
+        return st;
+    }
+    if (((!ctx->pin_keys_ready) && (!ctap2_pin_regen_keys(ctx))) ||
+        (ctx->crypto->pin_get_state(&pin_set, &retries, stored_hash) != APP_ERR_OK) ||
+        (cbor_encoder_init(&enc, &resp[1], (size_t)CTAP2_MAX_MSG_SIZE - 1U) != APP_ERR_OK)) {
+        ctap2_secure_zero(stored_hash, sizeof(stored_hash));
+        return CTAP2_ERR_OTHER;
+    }
+    switch (rq.sub_cmd) {
+        case CTAP2_PIN_SUB_GET_RETRIES: /* { 3: retries } */
+            st = ((cbor_encode_map_header(&enc, 1U) == APP_ERR_OK) && (cbor_encode_uint(&enc, 3ULL) == APP_ERR_OK) &&
+                  (cbor_encode_uint(&enc, (uint64_t)retries) == APP_ERR_OK)) ? CTAP2_OK : CTAP2_ERR_OTHER;
+            break;
+        case CTAP2_PIN_SUB_GET_KEY_AGREEMENT: /* { 1: COSE_Key(alg = -25) } */
+            st = ((cbor_encode_map_header(&enc, 1U) == APP_ERR_OK) && (cbor_encode_uint(&enc, 1ULL) == APP_ERR_OK) &&
+                  (ctap2_encode_cose_key(&enc, ctx->ecdh_pub_xy, CTAP2_COSE_ALG_ECDH_ES_HKDF256) == APP_ERR_OK))
+                 ? CTAP2_OK : CTAP2_ERR_OTHER;
+            break;
+        case CTAP2_PIN_SUB_SET_PIN:
+        case CTAP2_PIN_SUB_CHANGE_PIN:
+        case CTAP2_PIN_SUB_GET_PIN_TOKEN:
+            st = ctap2_pin_secure_cmd(ctx, &rq, pin_set, retries, stored_hash, &enc);
+            break;
+        default:
+            st = CTAP2_ERR_INVALID_PARAMETER;
+            break;
+    }
+    ctap2_secure_zero(stored_hash, sizeof(stored_hash)); /* hash PIN đọc từ Flash */
+    if (st == CTAP2_OK) {
+        resp[0] = CTAP2_OK;
+        *out_resp_len = (uint16_t)(1U + cbor_encoder_len(&enc)); /* setPIN/changePIN: chỉ 1 byte trạng thái */
+    }
+    return st;
+}
+
+/*--------------------------------------------------------------------
  * HÀM XỬ LÝ LỆNH AUTHENTICATOR GETINFO (0x04)
  *--------------------------------------------------------------------*/
 
@@ -429,7 +804,7 @@ static uint8_t ctap2_cmd_get_info(const ctap2_ctx_t *ctx,
         return CTAP2_ERR_OTHER;
     }
 
-    /* Ghi Map gồm 6 khóa sắp xếp tăng dần đúng chuẩn Canonical CBOR: 1 -> 3 -> 4 -> 5 -> 7 -> 8 */
+    /* Ghi Map gồm 7 khóa sắp xếp tăng dần đúng chuẩn Canonical CBOR: 1 -> 3 -> 4 -> 5 -> 6 -> 7 -> 8 */
     if (cbor_encode_map_header(&enc, CTAP2_INFO_MAP_PAIR_COUNT) != APP_ERR_OK) {
         return CTAP2_ERR_OTHER;
     }
@@ -448,25 +823,33 @@ static uint8_t ctap2_cmd_get_info(const ctap2_ctx_t *ctx,
     }
 
     /*
-     * Key 4 (options): Map 3 tùy chọn xếp theo thứ tự Canonical CBOR (chuỗi ngắn trước, rồi từ điển):
-     * "rk" (2 ký tự) -> "up" (2 ký tự) -> "plat" (4 ký tự).
-     * Đặt "rk" = false khi chưa triển khai ClientPIN/UV để Chrome/Edge tự động dùng Non-Resident Key Wrapping
-     * trên các website đặt residentKey = "preferred" (như webauthn.io, GitHub, Discord).
+     * Key 4 (options): 4 tùy chọn theo thứ tự Canonical CBOR (chuỗi ngắn trước, cùng độ dài thì từ điển):
+     * "rk" -> "up" -> "plat" -> "clientPin". Đã có ClientPIN/UV nên bật lại "rk" = true (Passkey);
+     * "clientPin" = true/false cho trình duyệt biết đã đặt PIN chưa (false -> trình duyệt mời đặt PIN).
      */
     if ((cbor_encode_uint(&enc, CTAP2_INFO_KEY_OPTIONS) != APP_ERR_OK) ||
         (cbor_encode_map_header(&enc, CTAP2_INFO_OPTIONS_COUNT) != APP_ERR_OK) ||
         (cbor_encode_tstr(&enc, "rk") != APP_ERR_OK) ||
-        (cbor_encode_bool(&enc, false) != APP_ERR_OK) ||
+        (cbor_encode_bool(&enc, true) != APP_ERR_OK) ||
         (cbor_encode_tstr(&enc, "up") != APP_ERR_OK) ||
         (cbor_encode_bool(&enc, true) != APP_ERR_OK) ||
         (cbor_encode_tstr(&enc, "plat") != APP_ERR_OK) ||
-        (cbor_encode_bool(&enc, false) != APP_ERR_OK)) {
+        (cbor_encode_bool(&enc, false) != APP_ERR_OK) ||
+        (cbor_encode_tstr(&enc, "clientPin") != APP_ERR_OK) ||
+        (cbor_encode_bool(&enc, ctap2_pin_is_set(ctx)) != APP_ERR_OK)) {
         return CTAP2_ERR_OTHER;
     }
 
     /* Key 5 (maxMsgSize): 1200 bytes */
     if ((cbor_encode_uint(&enc, CTAP2_INFO_KEY_MAX_MSG_SIZE) != APP_ERR_OK) ||
         (cbor_encode_uint(&enc, (uint64_t)CTAP2_MAX_MSG_SIZE) != APP_ERR_OK)) {
+        return CTAP2_ERR_OTHER;
+    }
+
+    /* Key 6 (pinProtocols): chỉ hỗ trợ pinProtocol = 1 */
+    if ((cbor_encode_uint(&enc, CTAP2_INFO_KEY_PIN_PROTOCOLS) != APP_ERR_OK) ||
+        (cbor_encode_array_header(&enc, 1U) != APP_ERR_OK) ||
+        (cbor_encode_uint(&enc, CTAP2_PIN_PROTOCOL_V1) != APP_ERR_OK)) {
         return CTAP2_ERR_OTHER;
     }
 
@@ -710,6 +1093,10 @@ static uint8_t ctap2_cmd_make_credential(ctap2_ctx_t   *ctx,
     ctap2_cred_desc_t exclude_list[CTAP2_MAX_CRED_COUNT_IN_LIST];
     size_t exclude_cnt = 0U;
 
+    /* pin_param: pinAuth / pinProtocol (Key 8 / 9) phục vụ cổng kiểm tra UV */
+    ctap2_pin_param_t pin_param;
+    (void)memset(&pin_param, 0, sizeof(pin_param));
+
     for (size_t i = 0U; i < map_pairs; ++i) {
         uint64_t key = 0ULL;
         if (cbor_decode_uint(&dec, &key) != APP_ERR_OK) {
@@ -790,8 +1177,15 @@ static uint8_t ctap2_cmd_make_credential(ctap2_ctx_t   *ctx,
                 break;
             }
 
+            case CTAP2_MC_REQ_PIN_AUTH:
+            case CTAP2_MC_REQ_PIN_PROTOCOL:
+                if (ctap2_parse_pin_param(&dec, (key == CTAP2_MC_REQ_PIN_AUTH), &pin_param) != CTAP2_OK) {
+                    return CTAP2_ERR_INVALID_CBOR;
+                }
+                break;
+
             default:
-                /* Bỏ qua các trường mở rộng không dùng (extensions, pinAuth...) */
+                /* Bỏ qua các trường mở rộng không dùng (extensions...) */
                 if (cbor_skip_value(&dec) != APP_ERR_OK) {
                     return CTAP2_ERR_INVALID_CBOR;
                 }
@@ -799,10 +1193,15 @@ static uint8_t ctap2_cmd_make_credential(ctap2_ctx_t   *ctx,
         }
     }
 
-    (void)client_data_hash;
-
     if ((!has_client_hash) || (!has_rp) || (!has_user) || (!has_pubkey_params)) {
         return CTAP2_ERR_MISSING_PARAMETER;
+    }
+
+    /* Cổng UV: đã đặt PIN thì MakeCredential bắt buộc có pinAuth hợp lệ (CTAP 2.0 §5.1 bước 6) */
+    bool uv = false;
+    uint8_t pin_st = ctap2_check_pin_auth(ctx, &pin_param, client_data_hash, true, &uv, out_need_up);
+    if (pin_st != CTAP2_OK) {
+        return pin_st;
     }
 
     if (!es256_supported) {
@@ -858,7 +1257,7 @@ static uint8_t ctap2_cmd_make_credential(ctap2_ctx_t   *ctx,
     /* auth_data, auth_data_len: mảng nhị phân authenticatorData chứa cờ AT | UP (0x41) và COSE_Key */
     uint8_t auth_data[CTAP2_AUTHDATA_MAX_SIZE];
     size_t auth_data_len = 0U;
-    uint8_t auth_flags = (uint8_t)(CTAP2_AUTH_FLAG_AT | CTAP2_AUTH_FLAG_UP);
+    uint8_t auth_flags = (uint8_t)(CTAP2_AUTH_FLAG_AT | CTAP2_AUTH_FLAG_UP | (uv ? CTAP2_AUTH_FLAG_UV : 0U));
     if (ctap2_build_auth_data(ctx,
                               rp_id_hash,
                               auth_flags,
@@ -897,7 +1296,7 @@ static uint8_t ctap2_cmd_make_credential(ctap2_ctx_t   *ctx,
  * @brief Ký xác thực trên một bản ghi khóa và đóng gói CBOR Map phản hồi cho GetAssertion / GetNextAssertion.
  * @param[in]  ctx                Ngữ cảnh CTAP2 (chứa hợp đồng `crypto` và `assertion_client_data_hash`).
  * @param[in]  rec                Bản ghi khóa dùng để ký phản hồi này.
- * @param[in]  up_flag            Cờ User Present (`true` -> flags = 0x01, `false` -> flags = 0x00).
+ * @param[in]  auth_flags         Byte cờ authData (`UP = 0x01`, `UV = 0x04`).
  * @param[in]  include_cred_count `true` nếu cần đính kèm khóa 5 (`numberOfCredentials`).
  * @param[in]  total_creds        Tổng số khóa khớp tìm được trong phiên GetAssertion.
  * @param[out] resp               Bộ đệm xuất gói phản hồi CTAP2.
@@ -906,7 +1305,7 @@ static uint8_t ctap2_cmd_make_credential(ctap2_ctx_t   *ctx,
  */
 static uint8_t ctap2_build_assertion_response(const ctap2_ctx_t                *ctx,
                                               const crypto_credential_record_t *rec,
-                                              bool                              up_flag,
+                                              uint8_t                           auth_flags,
                                               bool                              include_cred_count,
                                               uint8_t                           total_creds,
                                               uint8_t                          *resp,
@@ -921,7 +1320,6 @@ static uint8_t ctap2_build_assertion_response(const ctap2_ctx_t                *
     /* auth_data, auth_data_len: 37 bytes dữ liệu xác thực (không bật cờ AT trong GetAssertion) */
     uint8_t auth_data[CTAP2_AUTHDATA_BASE_SIZE];
     size_t auth_data_len = 0U;
-    uint8_t auth_flags = up_flag ? CTAP2_AUTH_FLAG_UP : 0x00U;
     if (ctap2_build_auth_data(ctx,
                               rec->rp_id_hash,
                               auth_flags,
@@ -1058,6 +1456,10 @@ static uint8_t ctap2_cmd_get_assertion(ctap2_ctx_t   *ctx,
     ctap2_cred_desc_t allow_list[CTAP2_MAX_CRED_COUNT_IN_LIST];
     size_t allow_cnt = 0U;
 
+    /* pin_param: pinAuth / pinProtocol (Key 6 / 7) */
+    ctap2_pin_param_t pin_param;
+    (void)memset(&pin_param, 0, sizeof(pin_param));
+
     for (size_t i = 0U; i < map_pairs; ++i) {
         uint64_t key = 0ULL;
         if (cbor_decode_uint(&dec, &key) != APP_ERR_OK) {
@@ -1124,6 +1526,13 @@ static uint8_t ctap2_cmd_get_assertion(ctap2_ctx_t   *ctx,
                 break;
             }
 
+            case CTAP2_GA_REQ_PIN_AUTH:
+            case CTAP2_GA_REQ_PIN_PROTOCOL:
+                if (ctap2_parse_pin_param(&dec, (key == CTAP2_GA_REQ_PIN_AUTH), &pin_param) != CTAP2_OK) {
+                    return CTAP2_ERR_INVALID_CBOR;
+                }
+                break;
+
             default:
                 if (cbor_skip_value(&dec) != APP_ERR_OK) {
                     return CTAP2_ERR_INVALID_CBOR;
@@ -1134,6 +1543,13 @@ static uint8_t ctap2_cmd_get_assertion(ctap2_ctx_t   *ctx,
 
     if ((!has_rp_id) || (!has_client_hash)) {
         return CTAP2_ERR_MISSING_PARAMETER;
+    }
+
+    /* Cổng UV: GetAssertion không bắt buộc pinAuth (thiếu thì chỉ tắt cờ UV, CTAP 2.0 §5.2 bước 5) */
+    bool uv = false;
+    uint8_t pin_st = ctap2_check_pin_auth(ctx, &pin_param, client_data_hash, false, &uv, out_need_up);
+    if (pin_st != CTAP2_OK) {
+        return pin_st;
     }
 
     /* rp_id_hash: giá trị băm SHA-256(rpId) để tìm kiếm khóa tương ứng với tên miền */
@@ -1191,14 +1607,14 @@ static uint8_t ctap2_cmd_get_assertion(ctap2_ctx_t   *ctx,
     (void)memcpy(ctx->assertion_client_data_hash, client_data_hash, CRYPTO_SHA256_DIGEST_SIZE);
     ctx->assertion_total    = matched_cnt;
     ctx->assertion_next_idx = 1U;
-    ctx->assertion_up_flag  = option_up;
+    ctx->assertion_flags    = (uint8_t)((option_up ? CTAP2_AUTH_FLAG_UP : 0U) | (uv ? CTAP2_AUTH_FLAG_UV : 0U));
 
     /* Nếu trình duyệt gửi Silent Probing (options.up == false) thì trả kết quả ngay không cần bấm nút */
     *out_need_up = option_up;
 
     return ctap2_build_assertion_response(ctx,
                                           &ctx->assertion_cache[0],
-                                          option_up,
+                                          ctx->assertion_flags,
                                           (matched_cnt > 1U),
                                           matched_cnt,
                                           resp,
@@ -1230,7 +1646,7 @@ static uint8_t ctap2_cmd_get_next_assertion(ctap2_ctx_t *ctx,
 
     return ctap2_build_assertion_response(ctx,
                                           &ctx->assertion_cache[idx],
-                                          ctx->assertion_up_flag,
+                                          ctx->assertion_flags,
                                           false,
                                           0U,
                                           resp,
@@ -1254,6 +1670,14 @@ static uint8_t ctap2_cmd_reset(ctap2_ctx_t *ctx,
         return CTAP2_ERR_OTHER;
     }
 
+    /* Xóa PIN về trạng thái xuất xưởng; NOT_READY = tầng crypto chưa có Flash PIN thì coi như không có gì để xóa */
+    app_err_t pin_err = ctx->crypto->pin_set_state(false, CRYPTO_PIN_MAX_RETRIES, NULL);
+    if ((pin_err != APP_ERR_OK) && (pin_err != APP_ERR_NOT_READY)) {
+        return CTAP2_ERR_OTHER;
+    }
+    ctx->pin_fail_count = 0U;
+    (void)ctap2_pin_regen_keys(ctx);
+
     *out_need_up  = true;
     resp[0]       = CTAP2_OK;
     *out_resp_len = 1U;
@@ -1268,7 +1692,17 @@ app_err_t ctap2_init(ctap2_ctx_t       *ctx,
                      const crypto_if_t *crypto,
                      const uint8_t      aaguid[CTAP2_AAGUID_SIZE])
 {
-    if ((ctx == NULL) || (crypto == NULL)) {
+    /*
+     * Xác nhận hợp đồng crypto_if_t MỘT LẦN tại đây: đủ 13 hàm mà tầng CTAP2 dùng thì mọi chỗ gọi
+     * phía sau không cần kiểm tra NULL nữa (MISRA-C Dir 4.1 - ngăn lỗi null dereference lúc chạy).
+     */
+    if ((ctx == NULL) || (crypto == NULL) ||
+        (crypto->sha256 == NULL) || (crypto->hmac_sha256 == NULL) || (crypto->random_bytes == NULL) ||
+        (crypto->next_sign_count == NULL) || (crypto->generate_credential == NULL) ||
+        (crypto->find_credential == NULL) || (crypto->sign_with_credential == NULL) ||
+        (crypto->reset_all_credentials == NULL) || (crypto->ecdh_keygen == NULL) ||
+        (crypto->ecdh_shared_secret == NULL) || (crypto->aes256_cbc_crypt == NULL) ||
+        (crypto->pin_get_state == NULL) || (crypto->pin_set_state == NULL)) {
         return APP_ERR_INVALID_PARAM;
     }
 
@@ -1279,6 +1713,9 @@ app_err_t ctap2_init(ctap2_ctx_t       *ctx,
     if (aaguid != NULL) {
         (void)memcpy(ctx->aaguid, aaguid, CTAP2_AAGUID_SIZE);
     }
+
+    /* Sinh keyAgreement + pinToken cho phiên cấp nguồn; lỗi (crypto chưa hỗ trợ ECDH) thì thử lại khi gọi 0x06 */
+    (void)ctap2_pin_regen_keys(ctx);
 
     ctx->initialized = true;
     return APP_ERR_OK;
@@ -1406,6 +1843,10 @@ app_err_t ctap2_handle_cbor(ctap2_ctx_t   *ctx,
 
         case CTAP2_CMD_GET_INFO:
             status = ctap2_cmd_get_info(ctx, req_len, resp, out_resp_len);
+            break;
+
+        case CTAP2_CMD_CLIENT_PIN:
+            status = ctap2_cmd_client_pin(ctx, &req[1], (size_t)req_len - 1U, resp, out_resp_len);
             break;
 
         case CTAP2_CMD_RESET:
